@@ -1,4 +1,4 @@
-const CACHE = 'reembolso-v2';
+const CACHE = 'reembolso-v3';
 const SHELL = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-180.png',
   'vendor/jspdf.umd.min.js', 'vendor/tesseract.min.js', 'vendor/worker.min.js'];
 
@@ -11,6 +11,7 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
+  if (new URL(req.url).search.includes('code=')) return;
   const heavy = req.url.includes('/vendor/');
   if (heavy) {
     // arquivos grandes (OCR): cache primeiro
