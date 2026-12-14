@@ -16,7 +16,7 @@ const SUBS = ['Pedágio', 'Estacionamento', 'Hospedagem', 'Transporte (app/táxi
 const TYPES = { refeicao: 'Refeição', combustivel: 'Combustível', outros: 'Outros' };
 
 // ---------- configurações (localStorage) ----------
-const defaults = { name: 'Erllon Valente', bossName: '', bossEmail: '', cc: '', plate: '', dept: '', mealLimit: 70 };
+const defaults = { name: 'Erllon Valente', bossName: '', bossEmail: '', cc: '', plate: '', dept: '', mealLimit: 70, matricula: '', costCenter: '' };
 const getS = () => { try { return { ...defaults, ...JSON.parse(localStorage.getItem('rb_settings') || '{}') }; } catch { return { ...defaults }; } };
 const setS = s => localStorage.setItem('rb_settings', JSON.stringify(s));
 
@@ -234,6 +234,7 @@ async function receiptSheet(tripId, rid, file) {
     <div class="seg" id="r_type">${Object.entries(TYPES).map(([k, v]) => `<button type="button" data-t="${k}" class="${r.type === k ? 'on' : ''}">${v}</button>`).join('')}</div>
     <div class="g2"><div><label>Data</label><input type="date" id="r_date" value="${r.date}"></div><div><label>Hora</label><input type="time" id="r_time" value="${r.time || ''}"></div></div>
     <label id="l_place">Estabelecimento</label><input id="r_place" value="${esc(r.place)}">
+    <label>CNPJ do estabelecimento (opcional)</label><input id="r_cnpj" inputmode="numeric" value="${esc(r.cnpj || '')}" placeholder="00.000.000/0000-00">
     <label>Valor total (R$)</label><input id="r_total" inputmode="decimal" value="${r.total === '' ? '' : String(r.total).replace('.', ',')}" placeholder="0,00">
     <div id="b_refeicao">
       <label>Refeição</label><select id="r_meal">${MEALS.map(m => `<option ${r.meal === m ? 'selected' : ''}>${m}</option>`).join('')}</select>
@@ -275,6 +276,7 @@ async function receiptSheet(tripId, rid, file) {
     if (o.date) $v('r_date').value = o.date;
     if (o.time) { $v('r_time').value = o.time; if (!$v('r_meal').dataset.touched) $v('r_meal').value = mealByTime(o.time); }
     if (o.place) $v('r_place').value = o.place;
+    if (o.cnpj) $v('r_cnpj').value = o.cnpj;
     if (o.total) $v('r_total').value = String(o.total.toFixed(2)).replace('.', ',');
     if (o.fuel) $v('r_fuel').value = o.fuel;
     if (o.liters) $v('r_liters').value = String(o.liters).replace('.', ',');
@@ -315,7 +317,7 @@ async function receiptSheet(tripId, rid, file) {
       const total = num($v('r_total').value);
       if (!total) return alert('Informe o valor total da nota.');
       if (!$v('r_date').value) return alert('Informe a data.');
-      Object.assign(r, { type: r.type, date: $v('r_date').value, time: $v('r_time').value, place: $v('r_place').value.trim(), total, notes: $v('r_notes').value.trim() });
+      Object.assign(r, { type: r.type, date: $v('r_date').value, time: $v('r_time').value, place: $v('r_place').value.trim(), cnpj: $v('r_cnpj').value.trim(), total, notes: $v('r_notes').value.trim() });
       if (r.type === 'refeicao') Object.assign(r, { meal: $v('r_meal').value || mealByTime(r.time) || 'Refeição', people: people(), who: [...document.querySelectorAll('#r_who input:checked')].map(i => i.value), extra: trav.length ? Math.max(0, num($v('r_extra').value)) : 0, guests: $v('r_names').value.trim(), names: [...[...document.querySelectorAll('#r_who input:checked')].map(i => i.value), ...($v('r_names').value.trim() ? [$v('r_names').value.trim()] : [])].join(', ') });
       if (r.type === 'combustivel') {
         Object.assign(r, { fuel: $v('r_fuel').value, plate: $v('r_plate').value.trim().toUpperCase(), liters: num($v('r_liters').value), priceL: num($v('r_priceL').value), km: num($v('r_km').value) || '' });
@@ -401,69 +403,108 @@ async function blobToDataUrl(b) { return new Promise(r => { const f = new FileRe
 async function buildPdf(t, rs, S) {
   const { jsPDF } = window.jspdf, doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const W = 210, M = 14, CW = W - 2 * M; let y = M;
-  const need = h => { if (y + h > 284) { doc.addPage(); y = M; } };
-  const text = (s, x, yy, o = {}) => doc.text(String(s), x, yy, o);
-  doc.setFont('helvetica', 'bold'); doc.setFontSize(15); text('Relatório de reembolso de despesas de viagem', M, y + 5); y += 11;
-  doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
-  const kv = (k, v) => { if (!v) return; need(6); doc.setFont('helvetica', 'bold'); text(k + ':', M, y); doc.setFont('helvetica', 'normal'); const ls = doc.splitTextToSize(String(v), CW - 32); text(ls, M + 32, y); y += 5.2 * ls.length; };
-  kv('Colaborador', S.name + (S.dept ? ' - ' + S.dept : '')); kv('Destino', t.dest || t.name); kv('Período', `${fdate(t.start)} a ${fdate(t.end)}`); kv('Viajantes', (t.travelers || []).join(', ')); kv('Motivo', t.purpose); kv('Veículo', [...new Set(rs.filter(r => r.type === 'combustivel' && r.plate).map(r => r.plate))].join(', '));
-  kv('Emitido em', fdate(todayIso())); y += 3;
+  const text = (s, x, yy, o = {}) => doc.text(Array.isArray(s) ? s.map(String) : String(s), x, yy, o);
+  const need = h => { if (y + h > 280) { doc.addPage(); y = M; } };
+  const clean = v => String(v ?? '').replace(/[^\x20-\x7EÀ-ÿ\n]/g, ' ').replace(/[ \t]+/g, ' ').trim();
+  const wd = iso => new Date(iso + 'T12:00:00').toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '');
+  const z = settle(t, rs), tt = z.tt;
+  const days = Math.round((new Date(t.end) - new Date(t.start)) / 86400000) + 1;
 
+  // ----- cabeçalho -----
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(16); text('Relatório de reembolso de despesas de viagem', M, y + 5);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(110); text('Documento para conferência e aprovação do gestor', M, y + 10.5); doc.setTextColor(0); y += 17;
+  doc.setFontSize(10);
+  const kv = (k, v) => { if (!v) return; need(6); doc.setFont('helvetica', 'bold'); text(k + ':', M, y); doc.setFont('helvetica', 'normal'); const ls = doc.splitTextToSize(clean(v), CW - 38); text(ls, M + 38, y); y += 5.2 * ls.length; };
+  kv('Colaborador', S.name + (S.matricula ? '  (matrícula ' + S.matricula + ')' : '')); kv('Setor / cargo', S.dept); kv('Centro de custo', S.costCenter);
+  kv('Destino', t.dest || t.name); kv('Período', `${fdate(t.start)} a ${fdate(t.end)}  (${days} dia${days > 1 ? 's' : ''})`);
+  kv('Viajantes', (t.travelers || []).join(', ')); kv('Motivo da viagem', t.purpose);
+  kv('Veículo (placa)', [...new Set(rs.filter(r => r.type === 'combustivel' && r.plate).map(r => r.plate))].join(', '));
+  kv('Emitido em', fdate(todayIso())); y += 2;
+
+  // ----- tabela genérica -----
   const table = (title, cols, rows, totalLabel, totalValue) => {
-    need(20); doc.setFont('helvetica', 'bold'); doc.setFontSize(11); text(title, M, y); y += 2.5;
+    need(26); doc.setFont('helvetica', 'bold'); doc.setFontSize(11); text(title, M, y); y += 2.5;
     const head = () => { doc.setFillColor(230, 236, 242); doc.rect(M, y, CW, 6.5, 'F'); doc.setFontSize(8.5); doc.setFont('helvetica', 'bold'); let x = M; cols.forEach(c => { c.a === 'r' ? text(c.h, x + c.w - 1.5, y + 4.4, { align: 'right' }) : text(c.h, x + 1.5, y + 4.4); x += c.w; }); y += 6.5; };
     head(); doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5);
     rows.forEach(r => {
-      const cells = cols.map(c => doc.splitTextToSize(String(c.v(r)).replace(/[^\x20-\x7E\u00C0-\u00FF]/g, ' ').replace(/\s+/g, ' ').trim(), c.w - 3).slice(0, 3)); const h = Math.max(...cells.map(c => c.length)) * 3.8 + 2.6;
+      const cells = cols.map(c => doc.splitTextToSize(clean(c.v(r)), c.w - 3).slice(0, 4)); const h = Math.max(...cells.map(c => c.length)) * 3.8 + 2.6;
       if (y + h > 280) { doc.addPage(); y = M; head(); doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); }
       let x = M; cols.forEach((c, i) => { cells[i].forEach((ln, k) => { c.a === 'r' ? text(ln, x + c.w - 1.5, y + 4 + k * 3.8, { align: 'right' }) : text(ln, x + 1.5, y + 4 + k * 3.8); }); x += c.w; });
       doc.setDrawColor(220); doc.line(M, y + h, M + CW, y + h); y += h;
     });
-    need(8); doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); text(totalLabel, M + CW - 40, y + 5, { align: 'right' }); text(totalValue, M + CW - 1.5, y + 5, { align: 'right' }); y += 11;
+    if (totalLabel) { need(8); doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); text(totalLabel, M + CW - 42, y + 5, { align: 'right' }); text(totalValue, M + CW - 1.5, y + 5, { align: 'right' }); y += 11; } else y += 6;
   };
-  const tt = totals(rs);
+
+  // ----- resumo financeiro -----
+  const lines = [['Refeições', brl(tt.refeicao)], ['Combustível' + (tt.liters ? ` (${tt.liters.toFixed(2).replace('.', ',')} L)` : ''), brl(tt.combustivel)], ['Outras despesas', brl(tt.outros)], ['TOTAL GASTO', brl(tt.all), 1]];
+  if (z.hasAdv) lines.push(['Adiantamento recebido da empresa', brl(z.adv)], [z.saldo >= 0 ? 'Saldo restante do adiantamento' : 'Gasto acima do adiantamento', brl(Math.abs(z.saldo))]);
+  lines.push([`Excesso de refeições (limite ${brl(num(S.mealLimit) || 70)} por pessoa) - a devolver`, brl(z.excess)]);
+  lines.push([z.net > 0 ? 'TOTAL A DEVOLVER À EMPRESA' : z.net < 0 ? 'TOTAL A REEMBOLSAR AO COLABORADOR' : 'SEM DIFERENÇA A ACERTAR', brl(Math.abs(z.net)), 2]);
+  need(lines.length * 7 + 16); doc.setFont('helvetica', 'bold'); doc.setFontSize(11); text('Resumo financeiro', M, y); y += 3;
+  doc.setFillColor(236, 247, 240); doc.rect(M, y, CW, lines.length * 7 + 2, 'F');
+  lines.forEach((l, i) => { doc.setFont('helvetica', l[2] ? 'bold' : 'normal'); doc.setFontSize(l[2] === 2 ? 11.5 : 10); text(l[0], M + 3, y + 6 + i * 7); text(l[1], M + CW - 3, y + 6 + i * 7, { align: 'right' }); });
+  y += lines.length * 7 + 9;
+
+  // ----- resumo por dia -----
+  const byDay = {}; rs.forEach(r => { (byDay[r.date] = byDay[r.date] || []).push(r); });
+  const dayRows = Object.keys(byDay).sort().map(d => ({ d, ...totals(byDay[d]) }));
+  table('Resumo por dia', [{ h: 'Data', w: 50, v: r => `${fdate(r.d)} (${wd(r.d)})` }, { h: 'Refeições', w: 33, a: 'r', v: r => brl(r.refeicao) }, { h: 'Combustível', w: 33, a: 'r', v: r => brl(r.combustivel) }, { h: 'Outros', w: 33, a: 'r', v: r => brl(r.outros) }, { h: 'Total do dia', w: 33, a: 'r', v: r => brl(r.all) }], dayRows, 'Total geral', brl(tt.all));
+
+  // ----- detalhamento -----
+  const place = r => (r.place || '-') + (r.cnpj ? '\nCNPJ ' + r.cnpj : '');
   const ref = rs.filter(r => r.type === 'refeicao');
-  if (ref.length) table('Refeições', [
-    { h: 'Data', w: 14, v: r => fdate(r.date).slice(0, 5) }, { h: 'Hora', w: 13, v: r => r.time || '' }, { h: 'Refeição', w: 21, v: r => r.meal || '' },
-    { h: 'Estabelecimento', w: 40, v: r => r.place || '' }, { h: 'Pess.', w: 11, a: 'r', v: r => r.people || 1 }, { h: 'Participantes', w: 26, v: r => r.names || '' }, { h: 'Valor', w: 24, a: 'r', v: r => brl(num(r.total)) }, { h: 'A devolver', w: 32, a: 'r', v: r => mealExcess(r) > 0 ? brl(mealExcess(r)) : '-' }], ref, 'Total refeições', brl(tt.refeicao));
+  if (ref.length) table('Refeições - detalhamento', [
+    { h: 'Data', w: 20, v: r => fdate(r.date) }, { h: 'Hora', w: 13, v: r => r.time || '' }, { h: 'Refeição', w: 20, v: r => r.meal || '' }, { h: 'Estabelecimento', w: 42, v: place },
+    { h: 'Pess.', w: 10, a: 'r', v: r => r.people || 1 }, { h: 'Participantes', w: 24, v: r => r.names || '' }, { h: 'Valor', w: 23, a: 'r', v: r => brl(num(r.total)) },
+    { h: 'A devolver', w: 30, a: 'r', v: r => mealExcess(r) > 0 ? brl(mealExcess(r)) + '\n(limite ' + brl((num(S.mealLimit) || 70) * Math.max(1, num(r.people))) + ')' : '-' }], ref, 'Total refeições', brl(tt.refeicao));
   const fu = rs.filter(r => r.type === 'combustivel');
   if (fu.length) {
-    table('Combustível', [
-      { h: 'Data', w: 16, v: r => fdate(r.date).slice(0, 5) }, { h: 'Posto', w: 44, v: r => r.place || '' }, { h: 'Combustível', w: 28, v: r => r.fuel || '' },
-      { h: 'Litros', w: 16, a: 'r', v: r => num(r.liters) ? String(r.liters).replace('.', ',') : '' }, { h: 'R$/L', w: 16, a: 'r', v: r => num(r.priceL) ? num(r.priceL).toFixed(3).replace('.', ',') : '' }, { h: 'Km', w: 20, a: 'r', v: r => r.km || '' }, { h: 'Valor', w: 42, a: 'r', v: r => brl(num(r.total)) }], fu, 'Total combustível', brl(tt.combustivel));
+    table('Combustível - detalhamento', [
+      { h: 'Data', w: 20, v: r => fdate(r.date) + (r.time ? '\n' + r.time : '') }, { h: 'Posto', w: 42, v: place }, { h: 'Combustível', w: 26, v: r => r.fuel || '' },
+      { h: 'Litros', w: 15, a: 'r', v: r => num(r.liters) ? String(r.liters).replace('.', ',') : '' }, { h: 'R$/L', w: 15, a: 'r', v: r => num(r.priceL) ? num(r.priceL).toFixed(3).replace('.', ',') : '' },
+      { h: 'Km', w: 16, a: 'r', v: r => r.km || '' }, { h: 'Placa', w: 18, v: r => r.plate || '' }, { h: 'Valor', w: 30, a: 'r', v: r => brl(num(r.total)) }], fu, 'Total combustível', brl(tt.combustivel));
     const fs = fuelStats(rs); doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
     const info = [`Litros abastecidos: ${tt.liters.toFixed(2).replace('.', ',')} L`]; if (fs) info.push(`Km rodados (hodômetro): ${fs.km.toLocaleString('pt-BR')} km`, `Consumo médio estimado: ${fs.kml.toFixed(1).replace('.', ',')} km/L`, `Custo por km: ${brl(fs.perKm)}`);
-    need(6); text(info.join('   |   '), M, y - 4.5, { maxWidth: CW }); y += 4;
+    text(info.join('   |   '), M, y - 5, { maxWidth: CW }); y += 3;
   }
   const ou = rs.filter(r => r.type === 'outros');
-  if (ou.length) table('Outras despesas', [
-    { h: 'Data', w: 18, v: r => fdate(r.date).slice(0, 5) }, { h: 'Categoria', w: 42, v: r => r.sub || '' }, { h: 'Descrição', w: 92, v: r => r.place || '' }, { h: 'Valor', w: 30, a: 'r', v: r => brl(num(r.total)) }], ou, 'Total outras', brl(tt.outros));
+  if (ou.length) table('Outras despesas - detalhamento', [
+    { h: 'Data', w: 20, v: r => fdate(r.date) }, { h: 'Categoria', w: 40, v: r => r.sub || '' }, { h: 'Descrição / local', w: 92, v: place }, { h: 'Valor', w: 30, a: 'r', v: r => brl(num(r.total)) }], ou, 'Total outras', brl(tt.outros));
+  const obs = rs.filter(r => r.notes);
+  if (obs.length) { need(14); doc.setFont('helvetica', 'bold'); doc.setFontSize(11); text('Observações', M, y); y += 5; doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
+    obs.forEach(r => { const ls = doc.splitTextToSize(clean(`${fdate(r.date)} - ${r.type === 'refeicao' ? (r.meal || 'Refeição') : TYPES[r.type]} (${r.place || '-'}): ${r.notes}`), CW); need(ls.length * 4 + 2); text(ls, M, y); y += ls.length * 4 + 1.5; }); y += 4; }
 
-  const z = settle(t, rs), rows3 = [['TOTAL GASTO', brl(tt.all)]];
-  if (z.hasAdv) rows3.push(['ADIANTAMENTO RECEBIDO', brl(z.adv)], [z.saldo >= 0 ? 'SALDO RESTANTE DO ADIANTAMENTO' : 'GASTO ACIMA DO ADIANTAMENTO', brl(Math.abs(z.saldo))]);
-  rows3.push([`EXCESSO DE REFEIÇÕES (LIMITE ${brl(num(S.mealLimit) || 70)}/PESSOA)`, brl(z.excess)]);
-  rows3.push([z.net > 0 ? 'TOTAL A DEVOLVER À EMPRESA' : z.net < 0 ? 'TOTAL A REEMBOLSAR AO COLABORADOR' : 'SEM DIFERENÇA A ACERTAR', brl(Math.abs(z.net))]);
-  need(rows3.length * 9 + 30); doc.setFillColor(236, 247, 240); doc.rect(M, y, CW, rows3.length * 9 + 3, 'F'); doc.setFontSize(11);
-  rows3.forEach((r, i) => { const last = i === rows3.length - 1; doc.setFont('helvetica', last ? 'bold' : 'normal'); doc.setFontSize(last ? 12 : 10.5); text(r[0], M + 3, y + 8 + i * 9); text(r[1], M + CW - 3, y + 8 + i * 9, { align: 'right' }); });
-  y += rows3.length * 9 + 17;
-  doc.setDrawColor(90); doc.line(M, y, M + 78, y); doc.line(M + CW - 78, y, M + CW, y);
-  doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); text(S.name, M, y + 4); text(S.bossName ? 'Aprovação: ' + S.bossName : 'Aprovação do gestor', M + CW - 78, y + 4);
+  // ----- declaração e assinaturas -----
+  need(80);
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(11); text('Declaração e aprovação', M, y); y += 7;
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5);
+  const dec = doc.splitTextToSize('Declaro que as despesas relacionadas neste relatório foram realizadas a serviço da empresa, durante a viagem acima descrita, e que os comprovantes originais seguem anexos a este documento.', CW);
+  text(dec, M, y); y += dec.length * 4.6 + 12;
+  const colW = (CW - 14) / 2, x2 = M + colW + 14;
+  doc.setDrawColor(60); doc.line(M, y, M + colW, y); doc.line(x2, y, x2 + colW, y);
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); text(S.name, M, y + 5); text(S.bossName || 'Gestor', x2, y + 5);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); text('Colaborador' + (S.matricula ? ' - matrícula ' + S.matricula : ''), M, y + 9.5); text('Gestor responsável - aprovação', x2, y + 9.5);
+  text('Data: ____ / ____ / ________', M, y + 17); text('Data: ____ / ____ / ________', x2, y + 17); y += 28;
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); text('Parecer do gestor:', x2, y);
+  doc.setFont('helvetica', 'normal'); [['Aprovado', 0], ['Aprov. parcial', 22], ['Reprovado', 50]].forEach(([l, dx]) => { doc.setDrawColor(60); doc.rect(x2 + dx, y + 3.2, 3.6, 3.6); doc.setFontSize(8.5); text(l, x2 + dx + 5, y + 6.1); });
+  doc.setFontSize(8.5); text('Observações do gestor: ________________________________________________', M, y + 15, { maxWidth: CW }); y += 22;
 
-  // anexos: uma foto por coluna, 2 por página
+  // ----- anexos: fotos das notas -----
   const withPhoto = rs.filter(r => r.photo);
   for (let i = 0; i < withPhoto.length; i += 2) {
-    doc.addPage(); doc.setFont('helvetica', 'bold'); doc.setFontSize(11); text('Anexos - notas fiscais', M, M + 3);
+    doc.addPage(); doc.setFont('helvetica', 'bold'); doc.setFontSize(11); text('Anexos - comprovantes (notas fiscais)', M, M + 3);
     for (let j = 0; j < 2 && i + j < withPhoto.length; j++) {
       const r = withPhoto[i + j], alone = withPhoto.length - i === 1, x = M + j * (CW / 2 + 2), bw = alone ? CW : CW / 2 - 2;
       const url = await blobToDataUrl(r.photo), img = await loadImg(r.photo);
-      let w = bw, h = w * img.naturalHeight / img.naturalWidth; if (h > 232) { h = 232; w = h * img.naturalWidth / img.naturalHeight; }
+      let w = bw, h = w * img.naturalHeight / img.naturalWidth; if (h > 222) { h = 222; w = h * img.naturalWidth / img.naturalHeight; }
+      const n = withPhoto.indexOf(r) + 1;
       doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5);
-      const cap = `${fdate(r.date)}${r.time ? ' ' + r.time : ''} - ${TYPES[r.type]}${r.type === 'refeicao' ? ' (' + (r.meal || '') + ', ' + (r.people || 1) + ' pess.)' : ''} - ${brl(num(r.total))}`;
-      text(doc.splitTextToSize(cap, bw), x, M + 11);
-      doc.addImage(url, 'JPEG', x, M + 19, w, h, undefined, 'FAST');
+      const cap = clean(`Anexo ${n} - ${fdate(r.date)}${r.time ? ' ' + r.time : ''} - ${TYPES[r.type]}${r.type === 'refeicao' ? ' (' + (r.meal || '') + ', ' + (r.people || 1) + ' pess.)' : ''}\n${r.place || ''}${r.cnpj ? ' - CNPJ ' + r.cnpj : ''}\nValor: ${brl(num(r.total))}`);
+      const cl = doc.splitTextToSize(cap, bw).slice(0, 5); cl.forEach((ln, k) => text(ln, x, M + 11 + k * 3.8));
+      doc.addImage(url, 'JPEG', x, M + 11 + cl.length * 3.8 + 2, w, h, undefined, 'FAST');
     }
   }
-  const n = doc.getNumberOfPages(); for (let p = 1; p <= n; p++) { doc.setPage(p); doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(120); text(`${S.name} · ${t.dest || t.name} · página ${p}/${n}`, W / 2, 291, { align: 'center' }); doc.setTextColor(0); }
+  const n = doc.getNumberOfPages(); for (let p = 1; p <= n; p++) { doc.setPage(p); doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(120); text(`${S.name} · ${t.dest || t.name} · ${fdate(t.start)} a ${fdate(t.end)} · página ${p}/${n}`, W / 2, 291, { align: 'center' }); doc.setTextColor(0); }
   return doc.output('blob');
 }
 
@@ -472,7 +513,9 @@ function settingsSheet() {
   const S = getS();
   openSheet(`<h2>Ajustes</h2>
     <label>Seu nome (no relatório)</label><input id="s_name" value="${esc(S.name)}">
+    <label>Matrícula (opcional)</label><input id="s_mat" value="${esc(S.matricula)}">
     <label>Setor / cargo (opcional)</label><input id="s_dept" value="${esc(S.dept)}">
+    <label>Centro de custo (opcional)</label><input id="s_cc_custo" value="${esc(S.costCenter)}">
     <label>Nome do chefe</label><input id="s_boss" value="${esc(S.bossName)}">
     <label>E-mail do chefe</label><input id="s_email" type="email" inputmode="email" value="${esc(S.bossEmail)}">
     <label>Cópia (Cc, opcional)</label><input id="s_cc" type="email" value="${esc(S.cc)}">
@@ -485,7 +528,7 @@ function settingsSheet() {
   sheet.onclick = async e => {
     const a = e.target.closest('[data-sa]')?.dataset.sa; if (!a) return;
     if (a === 'close') return closeSheet();
-    if (a === 'save') { setS({ name: $('#s_name').value.trim() || defaults.name, dept: $('#s_dept').value.trim(), bossName: $('#s_boss').value.trim(), bossEmail: $('#s_email').value.trim(), cc: $('#s_cc').value.trim(), plate: $('#s_plate').value.trim().toUpperCase(), mealLimit: num($('#s_lim').value) || 70 }); closeSheet(); }
+    if (a === 'save') { setS({ name: $('#s_name').value.trim() || defaults.name, dept: $('#s_dept').value.trim(), matricula: $('#s_mat').value.trim(), costCenter: $('#s_cc_custo').value.trim(), bossName: $('#s_boss').value.trim(), bossEmail: $('#s_email').value.trim(), cc: $('#s_cc').value.trim(), plate: $('#s_plate').value.trim().toUpperCase(), mealLimit: num($('#s_lim').value) || 70 }); closeSheet(); }
     if (a === 'export') {
       const data = { v: 1, settings: getS(), trips, receipts: await Promise.all(receipts.map(async r => ({ ...r, photo: r.photo ? await blobToDataUrl(r.photo) : null }))) };
       const x = document.createElement('a'); x.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' })); x.download = `backup-reembolso-${todayIso()}.json`; document.body.appendChild(x); x.click(); x.remove();
