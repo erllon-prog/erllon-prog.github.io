@@ -466,7 +466,8 @@ async function receiptSheet(tripId, rid, file) {
     const aiErr = mergeAi(o, a);
     fill(o);
     const got = ['date', 'time', 'total', 'place'].filter(k => o[k]).length;
-    status(aiErr ? `IA indisponível (${aiErr}). Usei só a leitura do aparelho; confira os campos.` : got >= 3 ? 'Pronto! Confira os campos e ajuste o que precisar.' : 'Li só uma parte. Complete os campos que faltam.');
+    const semHora = !o.time && (o.type || 'refeicao') === 'refeicao' ? ' Não consegui ler a HORA: digite a hora da nota para classificar café/almoço/jantar.' : '';
+    status((aiErr ? `IA indisponível (${aiErr}). Usei só a leitura do aparelho; confira os campos.` : got >= 3 ? 'Pronto! Confira os campos e ajuste o que precisar.' : 'Li só uma parte. Complete os campos que faltam.') + semHora);
     stTile('nota', o.total ? 'lida ✓' : 'confira os campos', o.total ? 'ok' : 'err');
     if (o.type === 'combustivel') { if (!r.panel) stTile('painel', 'tire a foto do painel para ler o KM', ''); if (o.plate || o.km) status(($v('r_status').textContent || '') + ` Da nota: ${o.plate ? 'placa ' + o.plate : ''}${o.plate && o.km ? ', ' : ''}${o.km ? 'KM ' + o.km : ''}.`); }
   };
@@ -514,6 +515,7 @@ async function receiptSheet(tripId, rid, file) {
       const total = num($v('r_total').value);
       if (!total) return alert('Informe o valor total da nota.');
       if (!$v('r_date').value) return alert('Informe a data.');
+      if (r.type === 'refeicao' && !$v('r_time').value && !confirm('Sem a HORA a refeição não é classificada (café/almoço/jantar). Salvar assim mesmo?')) return;
       if (r.type === 'combustivel' && (!$v('r_plate').value.trim() || !num($v('r_km').value)) && !confirm('Falta a placa ou o KM do painel. Salvar assim mesmo?')) return;
       Object.assign(r, { date: $v('r_date').value, time: $v('r_time').value, place: $v('r_place').value.trim(), cnpj: $v('r_cnpj').value.trim(), total, notes: $v('r_notes').value.trim() });
       if (r.type === 'refeicao') Object.assign(r, { meal: $v('r_meal').value || mealByTime(r.time) || 'Refeição', people: people(), who: [...document.querySelectorAll('#r_who input:checked')].map(i => i.value), extra: trav.length ? Math.max(0, num($v('r_extra').value)) : 0, guests: $v('r_names').value.trim(), names: [...[...document.querySelectorAll('#r_who input:checked')].map(i => i.value), ...($v('r_names').value.trim() ? [$v('r_names').value.trim()] : [])].join(', ') });
