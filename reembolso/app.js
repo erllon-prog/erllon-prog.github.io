@@ -561,6 +561,7 @@ function reportSheet(t) {
     <div class="status" id="p_status" style="display:none"></div>
     <div class="acts"><button class="btn primary" data-sa="pdf">1. Gerar PDF com as fotos</button></div>
     <div class="acts"><button class="btn" data-sa="share" disabled>2. Compartilhar PDF</button><button class="btn" data-sa="dl" disabled>Baixar PDF</button></div>
+    <div class="acts"><button class="btn primary" data-sa="eml" disabled>Rascunho para o Outlook (.eml)</button></div>
     <div class="acts"><button class="btn" data-sa="mail">Abrir e-mail (texto)</button><button class="btn" data-sa="sent">Marcar como enviado</button></div>
     <div class="muted" style="margin-top:10px">Dica: no iPhone, “Compartilhar PDF” → Mail anexa o arquivo e já copia o e-mail do chefe: é só colar no campo Para (o iOS não deixa o app preencher o destinatário junto com o anexo). “Abrir e-mail” já preenche destinatário e texto, mas sem anexo.</div>
     <div class="acts"><button class="btn" data-sa="close">Fechar</button></div>`);
@@ -571,8 +572,24 @@ function reportSheet(t) {
     if (a === 'close') return closeSheet();
     if (a === 'pdf') {
       st('Gerando PDF…');
-      try { lastPdf = await buildPdf(t, rs, S); st(`PDF pronto (${(lastPdf.size / 1024 / 1024).toFixed(1)} MB).`); sheet.querySelectorAll('[data-sa=share],[data-sa=dl]').forEach(b => b.disabled = false); }
+      try { lastPdf = await buildPdf(t, rs, S); st(`PDF pronto (${(lastPdf.size / 1024 / 1024).toFixed(1)} MB).`); sheet.querySelectorAll('[data-sa=share],[data-sa=dl],[data-sa=eml]').forEach(b => b.disabled = false); }
       catch (err) { st('Erro ao gerar o PDF: ' + err.message); console.error(err); }
+    }
+    if (a === 'eml' && lastPdf) {
+      const b64 = async blob => { const u = await blobToDataUrl(blob); return u.slice(u.indexOf(',') + 1).replace(/(.{76})/g, '$1\r\n'); };
+      const enc = str => '=?UTF-8?B?' + btoa(unescape(encodeURIComponent(str))) + '?=';
+      const bd = '----=_reemb_' + Date.now();
+      const eml = [
+        'X-Unsent: 1', 'MIME-Version: 1.0',
+        'To: ' + (S.bossEmail || '').replace(/\s*;\s*/g, ', '), S.cc ? 'Cc: ' + S.cc.replace(/\s*;\s*/g, ', ') : null,
+        'Subject: ' + enc(subj), `Content-Type: multipart/mixed; boundary="${bd}"`, '',
+        '--' + bd, 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '',
+        btoa(unescape(encodeURIComponent(body))).replace(/(.{76})/g, '$1\r\n'), '',
+        '--' + bd, `Content-Type: application/pdf; name="${enc(fname)}"`, 'Content-Transfer-Encoding: base64', `Content-Disposition: attachment; filename="${enc(fname)}"`, '',
+        await b64(lastPdf), '', '--' + bd + '--', ''
+      ].filter(x => x !== null).join('\r\n');
+      const x = document.createElement('a'); x.href = URL.createObjectURL(new Blob([eml], { type: 'message/rfc822' })); x.download = fname.replace(/\.pdf$/i, '') + '.eml'; document.body.appendChild(x); x.click(); x.remove();
+      st('Rascunho baixado: abra o arquivo .eml (clique duplo) e o Outlook abre com Para, Cc, texto e PDF anexado.');
     }
     if (a === 'dl' && lastPdf) { const x = document.createElement('a'); x.href = URL.createObjectURL(lastPdf); x.download = fname; document.body.appendChild(x); x.click(); x.remove(); }
     if (a === 'share' && lastPdf) {
