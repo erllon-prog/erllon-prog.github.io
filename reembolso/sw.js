@@ -1,4 +1,4 @@
-const CACHE = 'reembolso-v9';
+const CACHE = 'reembolso-v10';
 const SHELL = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-180.png',
   'vendor/jspdf.umd.min.js', 'vendor/tesseract.min.js', 'vendor/worker.min.js'];
 

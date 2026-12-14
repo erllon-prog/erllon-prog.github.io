@@ -293,6 +293,12 @@ async function getWorker() {
   await worker.setParameters({ preserve_interword_spaces: '1', tessedit_pageseg_mode: '4' });
   return worker;
 }
+// 2ª passada: foto em resolução maior e modo "bloco de texto" — acha hora/data/CNPJ que a 1ª perde (cupom inclinado, letra miúda)
+async function ocrDeep(file) {
+  const w = await getWorker();
+  try { await w.setParameters({ tessedit_pageseg_mode: '6' }); const c = await shrink(file, 2576); const { data } = await w.recognize(enhance(c.canvas)); return data.text || ''; }
+  finally { await w.setParameters({ tessedit_pageseg_mode: '4' }); }
+}
 async function ocr(canvas) { const w = await getWorker(); const { data } = await w.recognize(canvas); return data.text || ''; }
 
 const MONEY = /(\d{1,3}(?:\.\d{3})*|\d+),(\d{2})(?!\d)/g;
@@ -301,13 +307,13 @@ function parseReceipt(text) {
   const out = {}; const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   const dm = text.match(/(\d{2})[\/.\-](\d{2})[\/.\-](\d{4}|\d{2})(?!\d)/);
   if (dm) { let y = dm[3].length === 2 ? '20' + dm[3] : dm[3]; const mo = +dm[2], d = +dm[1]; if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) out.date = `${y}-${dm[2]}-${dm[1]}`; }
-  const tm = text.match(/(?:^|\D)([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?(?!\d)/); if (tm) out.time = `${tm[1]}:${tm[2]}`;
+  const tm = text.match(/\d{2}[\/.\-]\d{2}[\/.\-]\d{2,4}\s*[·\-,|]?\s*(?:às\s*)?([01]\d|2[0-3])[:hH]([0-5]\d)(?::[0-5]\d)?(?!\d)/i) || text.match(/(?:^|\D)([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?(?!\d)/); if (tm) out.time = `${tm[1]}:${tm[2]}`;
   // total: prioriza linhas com "total / valor a pagar"
   let cand = [];
   lines.forEach(l => { if (/total|a pagar|valor pago|vl\.?\s*pago|valor final/i.test(l) && !/desconto|troco|tribut|imposto|aprox/i.test(l)) cand.push(...moneyVals(l)); });
   if (cand.length) out.total = Math.max(...cand);
   else { const all = moneyVals(text).filter(v => v < 5000); if (all.length) out.total = Math.max(...all); }
-  const cnpj = text.match(/\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}/); if (cnpj) out.cnpj = cnpj[0];
+  const cnpj = text.match(/\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b/) || text.match(/CN?PJ\W{0,3}(\d{14})\b/i); if (cnpj) out.cnpj = cnpj[1] || cnpj[0];
   const nameLine = lines.slice(0, 8).find(l => (l.match(/[A-Za-zÀ-ÿ]/g) || []).length >= 5 && !/cnpj|cupom|nota fiscal|danfe|nfc-?e|documento|^\d/i.test(l));
   if (nameLine) out.place = nameLine.replace(/[^A-Za-zÀ-ÿ0-9 .&'\-\/]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
   const pl = text.match(/placa\W{0,4}([A-Z]{3}[- ]?\d[A-Z0-9]\d{2})/i) || text.match(/\b([A-Z]{3}-?\d[A-Z]\d{2})\b/);
@@ -460,7 +466,11 @@ async function receiptSheet(tripId, rid, file) {
     const ai = aiOn();
     stTile('nota', ai ? 'lendo (IA + aparelho)…' : 'lendo no aparelho…', 'busy'); status(ai ? 'Lendo a nota…' : 'Lendo a nota no aparelho… (na 1ª vez baixa o idioma)', 0);
     onProg = m => { if (m.status === 'recognizing text') status(ai ? 'Lendo a nota…' : 'Lendo a nota no aparelho…', m.progress); };
-    const tess = ocr(enhance(ocrCanvas)).then(t => { r.ocrText = t; return parseReceipt(t); }).catch(() => ({}));
+    const tess = ocr(enhance(ocrCanvas)).then(async t => {
+      let o = parseReceipt(t);
+      if ((!o.time || !o.date || !o.cnpj) && r.photo) { try { const t2 = await ocrDeep(r.photo), o2 = parseReceipt(t2); t += '\n' + t2; for (const k of ['time', 'date', 'cnpj']) if (!o[k] && o2[k]) o[k] = o2[k]; } catch (_) {} }
+      r.ocrText = t; return o;
+    }).catch(() => ({}));
     const aiP = ai ? lerFoto('conta', r.photo) : Promise.resolve(null);
     const [o, a] = await Promise.all([tess, aiP]); onProg = null;
     const aiErr = mergeAi(o, a);
