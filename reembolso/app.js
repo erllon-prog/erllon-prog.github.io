@@ -42,7 +42,7 @@ const objUrl = b => { const u = URL.createObjectURL(b); urls.push(u); return u; 
 async function load() { trips = await dbAll('trips'); receipts = await dbAll('receipts'); }
 async function seed() {
   if (trips.length || localStorage.getItem('rb_seeded')) return;
-  await dbPut('trips', { id: uid(), name: 'Ribeirão Preto', dest: 'Ribeirão Preto - SP', start: '2026-12-14', end: '2026-12-17', purpose: '', advance: 850, createdAt: Date.now() });
+  await dbPut('trips', { id: uid(), name: 'Ribeirão Preto', dest: 'Ribeirão Preto - SP', start: '2026-12-14', end: '2026-12-17', purpose: '', advance: 850, travelers: ['Erllon', 'Mario'], createdAt: Date.now() });
   localStorage.setItem('rb_seeded', '1');
 }
 const tripReceipts = id => receipts.filter(r => r.tripId === id).sort((a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || '')));
@@ -97,6 +97,7 @@ function renderTrip(app) {
   app.innerHTML = `
   <header class="top"><button class="ib" data-act="back" aria-label="Voltar">‹</button><h1>${esc(t.name)}</h1><button class="ib" data-act="editTrip" aria-label="Editar viagem">✎</button></header>
   <div class="muted">${fdate(t.start)} a ${fdate(t.end)}${t.purpose ? ' · ' + esc(t.purpose) : ''}</div>
+  ${(t.travelers || []).length ? `<div class="muted">Viajantes: ${esc(t.travelers.join(', '))}</div>` : ''}
   <div class="sums">
     <div><b>${brl(tt.refeicao)}</b><span>Refeições</span></div>
     <div><b>${brl(tt.combustivel)}</b><span>Combustível${tt.liters ? ' · ' + tt.liters.toFixed(1).replace('.', ',') + ' L' : ''}</span></div>
@@ -125,11 +126,12 @@ function renderTrip(app) {
 // ---------- viagem: criar/editar ----------
 function tripSheet(t) {
   const isNew = !t;
-  t = t || { name: '', dest: '', start: todayIso(), end: todayIso(), purpose: '' };
+  t = t || { name: '', dest: '', start: todayIso(), end: todayIso(), purpose: '', travelers: [(getS().name || '').split(' ')[0]].filter(Boolean) };
   openSheet(`<h2>${isNew ? 'Nova viagem' : 'Editar viagem'}</h2>
     <label>Nome da viagem</label><input id="t_name" value="${esc(t.name)}" placeholder="Ex.: Ribeirão Preto">
     <label>Destino</label><input id="t_dest" value="${esc(t.dest)}" placeholder="Cidade - UF">
     <div class="g2"><div><label>Ida</label><input type="date" id="t_start" value="${t.start}"></div><div><label>Volta</label><input type="date" id="t_end" value="${t.end}"></div></div>
+    <label>Quem viaja (separe por vírgula, inclua você)</label><input id="t_trav" value="${esc((t.travelers || []).join(', '))}" placeholder="Erllon, Mario">
     <label>Adiantamento recebido da empresa (R$)</label><input id="t_adv" inputmode="decimal" value="${t.advance ? String(t.advance).replace('.', ',') : ''}" placeholder="0,00">
     <label>Motivo da viagem (aparece no relatório)</label><textarea id="t_purpose" placeholder="Ex.: Reunião com fornecedor, visita técnica…">${esc(t.purpose)}</textarea>
     <div class="acts">${isNew ? '' : '<button class="btn danger" data-sa="delTrip">Excluir</button>'}<button class="btn" data-sa="close">Cancelar</button><button class="btn primary" data-sa="saveTrip">Salvar</button></div>`);
@@ -142,7 +144,7 @@ function tripSheet(t) {
       await dbDel('trips', t.id); await load(); view = { name: 'trips' }; closeSheet(); return render();
     }
     if (a === 'saveTrip') {
-      const o = { ...t, id: t.id || uid(), name: $('#t_name').value.trim(), dest: $('#t_dest').value.trim(), start: $('#t_start').value, end: $('#t_end').value, purpose: $('#t_purpose').value.trim(), advance: num($('#t_adv').value) };
+      const o = { ...t, id: t.id || uid(), name: $('#t_name').value.trim(), dest: $('#t_dest').value.trim(), start: $('#t_start').value, end: $('#t_end').value, purpose: $('#t_purpose').value.trim(), advance: num($('#t_adv').value), travelers: $('#t_trav').value.split(',').map(x => x.trim()).filter(Boolean) };
       if (!o.name) o.name = o.dest || 'Viagem';
       if (!o.dest) o.dest = o.name;
       if (!o.start || !o.end || o.end < o.start) return alert('Confira as datas de ida e volta.');
@@ -218,7 +220,8 @@ const pickFile = () => new Promise(res => { const f = $('#file'); f.value = ''; 
 
 async function receiptSheet(tripId, rid, file) {
   const S = getS(), trip = trips.find(t => t.id === tripId);
-  let r = rid ? { ...(await dbGet('receipts', rid)) } : { id: uid(), tripId, type: 'refeicao', date: (todayIso() >= trip.start && todayIso() <= trip.end) ? todayIso() : trip.start, time: '', meal: '', people: 1, names: '', place: '', total: '', notes: '', fuel: 'Gasolina comum', liters: '', priceL: '', km: '', plate: S.plate, sub: 'Pedágio', photo: null };
+  let r = rid ? { ...(await dbGet('receipts', rid)) } : { id: uid(), tripId, type: 'refeicao', date: (todayIso() >= trip.start && todayIso() <= trip.end) ? todayIso() : trip.start, time: '', meal: '', people: trip.travelers?.length || 1, who: trip.travelers?.slice() || [], extra: 0, names: '', place: '', total: '', notes: '', fuel: 'Gasolina comum', liters: '', priceL: '', km: '', plate: S.plate, sub: 'Pedágio', photo: null };
+  const trav = trip.travelers || [];
   let ocrCanvas = null;
   if (file) { const s = await shrink(file); r.photo = s.blob; ocrCanvas = s.canvas; }
   const photoUrl = r.photo ? objUrl(r.photo) : '';
@@ -233,10 +236,12 @@ async function receiptSheet(tripId, rid, file) {
     <label id="l_place">Estabelecimento</label><input id="r_place" value="${esc(r.place)}">
     <label>Valor total (R$)</label><input id="r_total" inputmode="decimal" value="${r.total === '' ? '' : String(r.total).replace('.', ',')}" placeholder="0,00">
     <div id="b_refeicao">
-      <div class="g2"><div><label>Refeição</label><select id="r_meal">${MEALS.map(m => `<option ${r.meal === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
-      <div><label>Quantas pessoas</label><input id="r_people" type="number" min="1" inputmode="numeric" value="${r.people || 1}"></div></div>
+      <label>Refeição</label><select id="r_meal">${MEALS.map(m => `<option ${r.meal === m ? 'selected' : ''}>${m}</option>`).join('')}</select>
+      ${trav.length ? `<label>Quem participou</label><div class="chips" id="r_who">${trav.map(n => `<label class="chk"><input type="checkbox" value="${esc(n)}" ${(r.who || trav).includes(n) ? 'checked' : ''}> ${esc(n)}</label>`).join('')}</div>` : ''}
+      <div class="g2"><div><label>${trav.length ? 'Convidados / outras pessoas' : 'Quantas pessoas'}</label><input id="r_extra" type="number" min="0" inputmode="numeric" value="${trav.length ? (r.extra || 0) : (r.people || 1)}"></div>
+      <div><label>Total de pessoas</label><input id="r_people" readonly value="${r.people || 1}"></div></div>
       <div class="muted" id="r_pp" style="margin-top:6px"></div>
-      <label>Quem estava junto (opcional)</label><input id="r_names" value="${esc(r.names)}" placeholder="Nomes / cargo / empresa">
+      <label>${trav.length ? 'Nome dos convidados (opcional)' : 'Quem estava junto (opcional)'}</label><input id="r_names" value="${esc(r.guests ?? (trav.length ? '' : r.names))}" placeholder="Nomes / cargo / empresa">
     </div>
     <div id="b_combustivel">
       <div class="g2"><div><label>Combustível</label><select id="r_fuel">${FUELS.map(m => `<option ${r.fuel === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
@@ -257,7 +262,9 @@ async function receiptSheet(tripId, rid, file) {
     $('#l_place').textContent = t === 'combustivel' ? 'Posto' : t === 'refeicao' ? 'Restaurante / estabelecimento' : 'Descrição / local';
     pp();
   };
+  const people = () => { const ex = Math.max(0, num($v('r_extra').value)), ch = [...document.querySelectorAll('#r_who input:checked')].length; return Math.max(1, trav.length ? ch + ex : ex); };
   const pp = () => {
+    $v('r_people').value = people();
     const n = Math.max(1, num($v('r_people').value)), v = num($v('r_total').value), lim = num(getS().mealLimit) || 70, ex = Math.max(0, Math.round((v - lim * n) * 100) / 100);
     const el = $v('r_pp'); if (r.type !== 'refeicao' || !v) { el.innerHTML = ''; return; }
     el.innerHTML = `${brl(v / n)} por pessoa · limite ${brl(lim)}/pessoa (${brl(lim * n)})` + (ex > 0 ? `<div style="color:var(--danger);font-weight:700;margin-top:4px">Excede em ${brl(ex)} → devolver à empresa</div>` : '<div style="color:var(--accent)">Dentro do limite</div>');
@@ -292,7 +299,7 @@ async function receiptSheet(tripId, rid, file) {
   setType(r.type);
   $v('r_type').onclick = e => { const b = e.target.closest('button'); if (b) setType(b.dataset.t); };
   $v('r_meal').onchange = () => $v('r_meal').dataset.touched = '1';
-  ['r_people', 'r_total'].forEach(id => $v(id).oninput = pp);
+  ['r_extra', 'r_total'].forEach(id => $v(id).oninput = pp); document.querySelectorAll('#r_who input').forEach(i => i.onchange = pp);
   const calc = () => { const t = num($v('r_total').value), l = num($v('r_liters').value); if (t && l && !$v('r_priceL').value) $v('r_priceL').value = (t / l).toFixed(3).replace('.', ','); };
   $v('r_liters').onblur = calc; $v('r_total').onblur = calc;
   if (isNew && !r.meal) $v('r_meal').value = '';
@@ -309,7 +316,7 @@ async function receiptSheet(tripId, rid, file) {
       if (!total) return alert('Informe o valor total da nota.');
       if (!$v('r_date').value) return alert('Informe a data.');
       Object.assign(r, { type: r.type, date: $v('r_date').value, time: $v('r_time').value, place: $v('r_place').value.trim(), total, notes: $v('r_notes').value.trim() });
-      if (r.type === 'refeicao') Object.assign(r, { meal: $v('r_meal').value || mealByTime(r.time) || 'Refeição', people: Math.max(1, num($v('r_people').value)), names: $v('r_names').value.trim() });
+      if (r.type === 'refeicao') Object.assign(r, { meal: $v('r_meal').value || mealByTime(r.time) || 'Refeição', people: people(), who: [...document.querySelectorAll('#r_who input:checked')].map(i => i.value), extra: trav.length ? Math.max(0, num($v('r_extra').value)) : 0, guests: $v('r_names').value.trim(), names: [...[...document.querySelectorAll('#r_who input:checked')].map(i => i.value), ...($v('r_names').value.trim() ? [$v('r_names').value.trim()] : [])].join(', ') });
       if (r.type === 'combustivel') {
         Object.assign(r, { fuel: $v('r_fuel').value, plate: $v('r_plate').value.trim().toUpperCase(), liters: num($v('r_liters').value), priceL: num($v('r_priceL').value), km: num($v('r_km').value) || '' });
         if (r.plate && r.plate !== S.plate && !S.plate) setS({ ...S, plate: r.plate });
@@ -325,6 +332,7 @@ async function receiptSheet(tripId, rid, file) {
 function summaryText(t, rs, S) {
   const tt = totals(rs), L = [];
   L.push(`Viagem: ${t.dest || t.name}  (${fdate(t.start)} a ${fdate(t.end)})`);
+  if ((t.travelers || []).length) L.push(`Viajantes: ${t.travelers.join(', ')}`);
   if (t.purpose) L.push(`Motivo: ${t.purpose}`);
   L.push('');
   const ref = rs.filter(r => r.type === 'refeicao');
@@ -398,7 +406,7 @@ async function buildPdf(t, rs, S) {
   doc.setFont('helvetica', 'bold'); doc.setFontSize(15); text('Relatório de reembolso de despesas de viagem', M, y + 5); y += 11;
   doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
   const kv = (k, v) => { if (!v) return; need(6); doc.setFont('helvetica', 'bold'); text(k + ':', M, y); doc.setFont('helvetica', 'normal'); const ls = doc.splitTextToSize(String(v), CW - 32); text(ls, M + 32, y); y += 5.2 * ls.length; };
-  kv('Colaborador', S.name + (S.dept ? ' - ' + S.dept : '')); kv('Destino', t.dest || t.name); kv('Período', `${fdate(t.start)} a ${fdate(t.end)}`); kv('Motivo', t.purpose); kv('Veículo', [...new Set(rs.filter(r => r.type === 'combustivel' && r.plate).map(r => r.plate))].join(', '));
+  kv('Colaborador', S.name + (S.dept ? ' - ' + S.dept : '')); kv('Destino', t.dest || t.name); kv('Período', `${fdate(t.start)} a ${fdate(t.end)}`); kv('Viajantes', (t.travelers || []).join(', ')); kv('Motivo', t.purpose); kv('Veículo', [...new Set(rs.filter(r => r.type === 'combustivel' && r.plate).map(r => r.plate))].join(', '));
   kv('Emitido em', fdate(todayIso())); y += 3;
 
   const table = (title, cols, rows, totalLabel, totalValue) => {
