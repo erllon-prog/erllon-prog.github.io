@@ -562,7 +562,7 @@ function reportSheet(t) {
     <div class="acts"><button class="btn primary" data-sa="pdf">1. Gerar PDF com as fotos</button></div>
     <div class="acts"><button class="btn" data-sa="share" disabled>2. Compartilhar PDF</button><button class="btn" data-sa="dl" disabled>Baixar PDF</button></div>
     <div class="acts"><button class="btn" data-sa="mail">Abrir e-mail (texto)</button><button class="btn" data-sa="sent">Marcar como enviado</button></div>
-    <div class="muted" style="margin-top:10px">Dica: no iPhone, “Compartilhar PDF” → Mail anexa o arquivo; depois só digitar o destinatário. “Abrir e-mail” já preenche destinatário e texto, mas sem anexo.</div>
+    <div class="muted" style="margin-top:10px">Dica: no iPhone, “Compartilhar PDF” → Mail anexa o arquivo e já copia o e-mail do chefe: é só colar no campo Para (o iOS não deixa o app preencher o destinatário junto com o anexo). “Abrir e-mail” já preenche destinatário e texto, mas sem anexo.</div>
     <div class="acts"><button class="btn" data-sa="close">Fechar</button></div>`);
   const st = m => { const s = $('#p_status'); s.style.display = m ? 'block' : 'none'; s.textContent = m || ''; };
   const fname = `Reembolso ${t.name} ${t.start}.pdf`.replace(/[^\w .\-À-ÿ]/g, '');
@@ -577,7 +577,7 @@ function reportSheet(t) {
     if (a === 'dl' && lastPdf) { const x = document.createElement('a'); x.href = URL.createObjectURL(lastPdf); x.download = fname; document.body.appendChild(x); x.click(); x.remove(); }
     if (a === 'share' && lastPdf) {
       const f = new File([lastPdf], fname, { type: 'application/pdf' });
-      if (navigator.canShare && navigator.canShare({ files: [f] })) { try { await navigator.share({ files: [f], title: subj, text: subj }); } catch (err) { if (err.name !== 'AbortError') st('Não foi possível compartilhar: ' + err.message); } }
+      if (navigator.canShare && navigator.canShare({ files: [f] })) { try { if (S.bossEmail && navigator.clipboard) { try { await navigator.clipboard.writeText(S.bossEmail + (S.cc ? '; ' + S.cc : '')); st('E-mail do chefe copiado: no Mail, cole no campo Para.'); } catch (_) {} } await navigator.share({ files: [f], title: subj, text: body }); } catch (err) { if (err.name !== 'AbortError') st('Não foi possível compartilhar: ' + err.message); } }
       else st('Este navegador não compartilha arquivos. Use “Baixar PDF” e anexe no e-mail.');
     }
     if (a === 'mail') {
