@@ -1,0 +1,518 @@
+'use strict';
+/* Reembolso de viagens — dados ficam só neste aparelho (IndexedDB). */
+
+// ---------- utilitários ----------
+const $ = (s, r = document) => r.querySelector(s);
+const brl = n => (+n || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const num = v => { if (typeof v === 'number') return v; const s = String(v ?? '').trim().replace(/\s/g, '').replace(/R\$/i, ''); if (!s) return 0; const n = s.includes(',') ? s.replace(/\./g, '').replace(',', '.') : s; return parseFloat(n) || 0; };
+const fdate = iso => iso ? iso.split('-').reverse().join('/') : '';
+const fshort = iso => iso ? iso.split('-').reverse().slice(0, 2).join('/') : '';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const MEALS = ['Café da manhã', 'Almoço', 'Lanche', 'Jantar'];
+const FUELS = ['Gasolina comum', 'Gasolina aditivada', 'Etanol', 'Diesel S10', 'Diesel comum', 'GNV'];
+const SUBS = ['Pedágio', 'Estacionamento', 'Hospedagem', 'Transporte (app/táxi)', 'Outros'];
+const TYPES = { refeicao: 'Refeição', combustivel: 'Combustível', outros: 'Outros' };
+
+// ---------- configurações (localStorage) ----------
+const defaults = { name: 'Erllon Valente', bossName: '', bossEmail: '', cc: '', plate: '', dept: '', mealLimit: 70 };
+const getS = () => { try { return { ...defaults, ...JSON.parse(localStorage.getItem('rb_settings') || '{}') }; } catch { return { ...defaults }; } };
+const setS = s => localStorage.setItem('rb_settings', JSON.stringify(s));
+
+// ---------- IndexedDB ----------
+let db;
+const openDb = () => new Promise((res, rej) => {
+  const r = indexedDB.open('reembolso', 1);
+  r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('trips', { keyPath: 'id' }); d.createObjectStore('receipts', { keyPath: 'id' }).createIndex('tripId', 'tripId'); };
+  r.onsuccess = () => { db = r.result; res(); };
+  r.onerror = () => rej(r.error);
+});
+const req2p = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const dbAll = s => req2p(db.transaction(s).objectStore(s).getAll());
+const dbGet = (s, id) => req2p(db.transaction(s).objectStore(s).get(id));
+const dbPut = (s, o) => new Promise((res, rej) => { const t = db.transaction(s, 'readwrite'); t.objectStore(s).put(o); t.oncomplete = () => res(o); t.onerror = () => rej(t.error); });
+const dbDel = (s, id) => new Promise((res, rej) => { const t = db.transaction(s, 'readwrite'); t.objectStore(s).delete(id); t.oncomplete = res; t.onerror = () => rej(t.error); });
+const dbClear = s => new Promise((res, rej) => { const t = db.transaction(s, 'readwrite'); t.objectStore(s).clear(); t.oncomplete = res; t.onerror = () => rej(t.error); });
+
+// ---------- estado e navegação ----------
+let trips = [], receipts = [], view = { name: 'trips', tripId: null };
+const urls = [];
+const objUrl = b => { const u = URL.createObjectURL(b); urls.push(u); return u; };
+async function load() { trips = await dbAll('trips'); receipts = await dbAll('receipts'); }
+async function seed() {
+  if (trips.length || localStorage.getItem('rb_seeded')) return;
+  await dbPut('trips', { id: uid(), name: 'Ribeirão Preto', dest: 'Ribeirão Preto - SP', start: '2026-12-14', end: '2026-12-17', purpose: '', advance: 850, createdAt: Date.now() });
+  localStorage.setItem('rb_seeded', '1');
+}
+const tripReceipts = id => receipts.filter(r => r.tripId === id).sort((a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || '')));
+const mealExcess = r => { if (r.type !== 'refeicao') return 0; const lim = num(getS().mealLimit) || 70, n = Math.max(1, num(r.people)); return Math.max(0, Math.round((num(r.total) - lim * n) * 100) / 100); };
+function totals(list) {
+  const t = { refeicao: 0, combustivel: 0, outros: 0, all: 0, liters: 0, excess: 0 };
+  list.forEach(r => { const v = num(r.total); t[r.type] += v; t.all += v; t.excess += mealExcess(r); if (r.type === 'combustivel') t.liters += num(r.liters); });
+  t.excess = Math.round(t.excess * 100) / 100;
+  return t;
+}
+// acerto final: adiantamento, saldo e excesso das refeições (a devolver)
+function settle(t, rs) {
+  const tt = totals(rs), adv = num(t.advance), saldo = adv - tt.all, net = adv > 0 ? saldo + tt.excess : -(tt.all - tt.excess);
+  return { tt, adv, saldo, excess: tt.excess, net, hasAdv: adv > 0 }; // net > 0: devolver à empresa; net < 0: reembolsar ao colaborador
+}
+
+// ---------- sheet (modal) ----------
+const sheet = $('#sheet'), sheetbg = $('#sheetbg');
+function openSheet(html) { sheet.innerHTML = html; sheet.style.display = sheetbg.style.display = 'block'; sheet.scrollTop = 0; }
+function closeSheet() { sheet.style.display = sheetbg.style.display = 'none'; sheet.innerHTML = ''; }
+sheetbg.onclick = () => closeSheet();
+
+// ---------- telas ----------
+function render() {
+  urls.splice(0).forEach(u => URL.revokeObjectURL(u));
+  const app = $('#app');
+  if (view.name === 'trips') return renderTrips(app);
+  return renderTrip(app);
+}
+
+function renderTrips(app) {
+  const list = [...trips].sort((a, b) => b.start.localeCompare(a.start));
+  app.innerHTML = `
+  <header class="top"><h1>Viagens</h1><button class="ib" data-act="settings" aria-label="Ajustes">⚙︎</button></header>
+  ${list.length ? '' : '<div class="empty">Nenhuma viagem ainda.<br>Toque em “Nova viagem”.</div>'}
+  ${list.map(t => { const rs = tripReceipts(t.id), tt = totals(rs); return `
+    <div class="card click" data-act="open" data-id="${t.id}">
+      <div class="row"><div class="sp"><b>${esc(t.name)}</b><div class="muted">${fdate(t.start)} a ${fdate(t.end)}${t.purpose ? ' · ' + esc(t.purpose) : ''}</div></div>
+      <div style="text-align:right"><div class="big">${brl(tt.all)}</div><div class="muted">${rs.length} nota${rs.length === 1 ? '' : 's'}</div></div></div>
+      ${num(t.advance) > 0 ? `<div class="muted">Saldo do adiantamento: <b>${brl(num(t.advance) - tt.all)}</b></div>` : ''}${tt.excess > 0 ? `<div class="muted" style="color:var(--danger)">Excesso de refeições a devolver: <b>${brl(tt.excess)}</b></div>` : ''}
+      ${t.sentAt ? `<span class="tag ok">Relatório enviado em ${fdate(t.sentAt)}</span>` : ''}
+    </div>`; }).join('')}
+  <button class="btn primary fab" data-act="newTrip">+ Nova viagem</button>`;
+}
+
+function renderTrip(app) {
+  const t = trips.find(x => x.id === view.tripId);
+  if (!t) { view = { name: 'trips' }; return render(); }
+  const rs = tripReceipts(t.id), tt = totals(rs);
+  const label = r => r.type === 'refeicao' ? `${r.meal || 'Refeição'}${num(r.people) > 1 ? ` · ${r.people} pessoas` : ''}` : r.type === 'combustivel' ? `${r.fuel || 'Combustível'}${num(r.liters) ? ` · ${String(r.liters).replace('.', ',')} L` : ''}` : (r.sub || 'Outros');
+  const warn = r => r.date < t.start || r.date > t.end;
+  app.innerHTML = `
+  <header class="top"><button class="ib" data-act="back" aria-label="Voltar">‹</button><h1>${esc(t.name)}</h1><button class="ib" data-act="editTrip" aria-label="Editar viagem">✎</button></header>
+  <div class="muted">${fdate(t.start)} a ${fdate(t.end)}${t.purpose ? ' · ' + esc(t.purpose) : ''}</div>
+  <div class="sums">
+    <div><b>${brl(tt.refeicao)}</b><span>Refeições</span></div>
+    <div><b>${brl(tt.combustivel)}</b><span>Combustível${tt.liters ? ' · ' + tt.liters.toFixed(1).replace('.', ',') + ' L' : ''}</span></div>
+    <div><b>${brl(tt.outros)}</b><span>Outros</span></div>
+  </div>
+  ${(() => { const z = settle(t, rs), col = v => v > 0 ? 'var(--danger)' : 'var(--accent)'; return `<div class="card">
+    ${z.hasAdv ? `<div class="row"><div class="sp muted">Adiantamento recebido</div><b>${brl(z.adv)}</b></div>` : ''}
+    <div class="row" style="margin-top:4px"><div class="sp muted">Gasto até agora</div><b>${brl(z.tt.all)}</b></div>
+    ${z.hasAdv ? `<div class="bar" style="margin:8px 0"><i style="width:${Math.min(100, z.tt.all / z.adv * 100)}%;background:${z.saldo < 0 ? 'var(--danger)' : 'var(--accent)'}"></i></div>
+    <div class="row"><div class="sp"><b>${z.saldo >= 0 ? 'Saldo restante do adiantamento' : 'Gasto acima do adiantamento'}</b></div><b>${brl(Math.abs(z.saldo))}</b></div>` : ''}
+    <div class="row" style="margin-top:4px"><div class="sp muted">Excesso de refeições (limite ${brl(num(getS().mealLimit) || 70)}/pessoa)</div><b style="color:${z.excess > 0 ? 'var(--danger)' : 'inherit'}">${brl(z.excess)}</b></div>
+    <div class="row" style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px"><div class="sp"><b>${z.net > 0 ? 'Devolver à empresa' : z.net < 0 ? 'Empresa reembolsa você' : 'Acerto'}</b></div><div class="big" style="color:${col(z.net)}">${brl(Math.abs(z.net))}</div></div>
+  </div>`; })()}
+  ${rs.length ? `<button class="btn primary" style="width:100%" data-act="report">Relatório para o chefe</button>` : ''}
+  ${rs.length ? '' : '<div class="empty">Nenhuma nota nesta viagem.<br>Toque em “+ Nota” e tire a foto do cupom.</div>'}
+  ${rs.map(r => `
+    <div class="card click row" data-act="editReceipt" data-id="${r.id}">
+      ${r.photo ? `<img class="thumb" src="${objUrl(r.photo)}" alt="">` : '<div class="thumb"></div>'}
+      <div class="sp"><b>${esc(label(r))}</b>
+        <div class="muted">${fshort(r.date)}${r.time ? ' ' + r.time : ''} · ${esc(r.place || 'sem nome')}</div>
+        ${warn(r) ? '<span class="tag warn">data fora da viagem</span> ' : ''}${mealExcess(r) > 0 ? `<span class="tag" style="color:var(--danger);border-color:var(--danger)">excede ${brl(mealExcess(r))} · devolver</span>` : ''}</div>
+      <b>${brl(num(r.total))}</b></div>`).join('')}
+  <button class="btn primary fab" data-act="newReceipt">+ Nota</button>`;
+}
+
+// ---------- viagem: criar/editar ----------
+function tripSheet(t) {
+  const isNew = !t;
+  t = t || { name: '', dest: '', start: todayIso(), end: todayIso(), purpose: '' };
+  openSheet(`<h2>${isNew ? 'Nova viagem' : 'Editar viagem'}</h2>
+    <label>Nome da viagem</label><input id="t_name" value="${esc(t.name)}" placeholder="Ex.: Ribeirão Preto">
+    <label>Destino</label><input id="t_dest" value="${esc(t.dest)}" placeholder="Cidade - UF">
+    <div class="g2"><div><label>Ida</label><input type="date" id="t_start" value="${t.start}"></div><div><label>Volta</label><input type="date" id="t_end" value="${t.end}"></div></div>
+    <label>Adiantamento recebido da empresa (R$)</label><input id="t_adv" inputmode="decimal" value="${t.advance ? String(t.advance).replace('.', ',') : ''}" placeholder="0,00">
+    <label>Motivo da viagem (aparece no relatório)</label><textarea id="t_purpose" placeholder="Ex.: Reunião com fornecedor, visita técnica…">${esc(t.purpose)}</textarea>
+    <div class="acts">${isNew ? '' : '<button class="btn danger" data-sa="delTrip">Excluir</button>'}<button class="btn" data-sa="close">Cancelar</button><button class="btn primary" data-sa="saveTrip">Salvar</button></div>`);
+  sheet.onclick = async e => {
+    const a = e.target.closest('[data-sa]')?.dataset.sa; if (!a) return;
+    if (a === 'close') return closeSheet();
+    if (a === 'delTrip') {
+      if (!confirm('Excluir esta viagem e todas as notas dela?')) return;
+      for (const r of tripReceipts(t.id)) await dbDel('receipts', r.id);
+      await dbDel('trips', t.id); await load(); view = { name: 'trips' }; closeSheet(); return render();
+    }
+    if (a === 'saveTrip') {
+      const o = { ...t, id: t.id || uid(), name: $('#t_name').value.trim(), dest: $('#t_dest').value.trim(), start: $('#t_start').value, end: $('#t_end').value, purpose: $('#t_purpose').value.trim(), advance: num($('#t_adv').value) };
+      if (!o.name) o.name = o.dest || 'Viagem';
+      if (!o.dest) o.dest = o.name;
+      if (!o.start || !o.end || o.end < o.start) return alert('Confira as datas de ida e volta.');
+      await dbPut('trips', o); await load(); closeSheet(); render();
+    }
+  };
+}
+
+// ---------- imagem e OCR ----------
+function loadImg(file) { return new Promise((res, rej) => { const u = URL.createObjectURL(file), i = new Image(); i.onload = () => { URL.revokeObjectURL(u); res(i); }; i.onerror = rej; i.src = u; }); }
+async function shrink(file, max = 2000) {
+  const img = await loadImg(file);
+  const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.78));
+  return { blob, canvas: c };
+}
+function enhance(c) { // tons de cinza + contraste, ajuda no OCR de cupom térmico
+  const o = document.createElement('canvas'); o.width = c.width; o.height = c.height;
+  const x = o.getContext('2d'); x.drawImage(c, 0, 0);
+  const d = x.getImageData(0, 0, o.width, o.height), p = d.data, hist = new Uint32Array(256);
+  for (let i = 0; i < p.length; i += 4) { const g = (p[i] * .299 + p[i + 1] * .587 + p[i + 2] * .114) | 0; p[i] = g; hist[g]++; }
+  const n = p.length / 4; let a = 0, lo = 0, hi = 255;
+  for (let g = 0; g < 256; g++) { a += hist[g]; if (a > n * .02) { lo = g; break; } }
+  a = 0; for (let g = 255; g >= 0; g--) { a += hist[g]; if (a > n * .15) { hi = g; break; } }
+  const span = Math.max(40, hi - lo);
+  for (let i = 0; i < p.length; i += 4) { const v = Math.max(0, Math.min(255, ((p[i] - lo) * 255 / span) | 0)); p[i] = p[i + 1] = p[i + 2] = v; }
+  x.putImageData(d, 0, 0); return o;
+}
+let worker, onProg = null;
+async function getWorker() {
+  if (worker) return worker;
+  const base = new URL('vendor/', location.href).href;
+  worker = await Tesseract.createWorker('por', 1, { workerPath: base + 'worker.min.js', corePath: base, langPath: base + 'lang', logger: m => onProg && onProg(m) });
+  await worker.setParameters({ preserve_interword_spaces: '1', tessedit_pageseg_mode: '4' });
+  return worker;
+}
+async function ocr(canvas) { const w = await getWorker(); const { data } = await w.recognize(canvas); return data.text || ''; }
+
+const MONEY = /(\d{1,3}(?:\.\d{3})*|\d+),(\d{2})(?!\d)/g;
+const moneyVals = s => [...s.matchAll(MONEY)].map(m => num(m[0]));
+function parseReceipt(text) {
+  const out = {}; const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const dm = text.match(/(\d{2})[\/.\-](\d{2})[\/.\-](\d{4}|\d{2})(?!\d)/);
+  if (dm) { let y = dm[3].length === 2 ? '20' + dm[3] : dm[3]; const mo = +dm[2], d = +dm[1]; if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) out.date = `${y}-${dm[2]}-${dm[1]}`; }
+  const tm = text.match(/(?:^|\D)([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?(?!\d)/); if (tm) out.time = `${tm[1]}:${tm[2]}`;
+  // total: prioriza linhas com "total / valor a pagar"
+  let cand = [];
+  lines.forEach(l => { if (/total|a pagar|valor pago|vl\.?\s*pago|valor final/i.test(l) && !/desconto|troco|tribut|imposto|aprox/i.test(l)) cand.push(...moneyVals(l)); });
+  if (cand.length) out.total = Math.max(...cand);
+  else { const all = moneyVals(text).filter(v => v < 5000); if (all.length) out.total = Math.max(...all); }
+  const cnpj = text.match(/\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}/); if (cnpj) out.cnpj = cnpj[0];
+  const nameLine = lines.slice(0, 8).find(l => (l.match(/[A-Za-zÀ-ÿ]/g) || []).length >= 5 && !/cnpj|cupom|nota fiscal|danfe|nfc-?e|documento|^\d/i.test(l));
+  if (nameLine) out.place = nameLine.replace(/[^A-Za-zÀ-ÿ0-9 .&'\-\/]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+  const fuel = text.match(/gasolina\s*(aditivada|comum)?|etanol|[aá]lcool|diesel\s*(s-?10|comum)?|\bgnv\b/i);
+  if (fuel) {
+    out.type = 'combustivel';
+    const f = fuel[0].toLowerCase();
+    out.fuel = /aditiv/.test(f) ? 'Gasolina aditivada' : /gasolina/.test(f) ? 'Gasolina comum' : /etanol|alcool|álcool/.test(f) ? 'Etanol' : /gnv/.test(f) ? 'GNV' : /s-?10/.test(f) ? 'Diesel S10' : 'Diesel comum';
+    const lm = text.match(/(\d{1,3}[.,]\d{2,3})\s*(?:l\b|lt\b|litros?)/i) || text.match(/(?:qtd|quant\w*|volume)\D{0,12}(\d{1,3}[.,]\d{2,3})/i);
+    if (lm) out.liters = num(lm[1].replace(/\.(?=\d{3}$)/, ',').replace('.', ','));
+    const pm = text.match(/(?:pre[cç]o|valor)\s*(?:unit\w*|\/\s*l|por\s*l)\D{0,10}(\d[.,]\d{2,3})/i) || text.match(/(\d[.,]\d{2,3})\s*\/\s*l/i);
+    if (pm) out.priceL = num(pm[1]);
+    if (out.total && out.liters && !out.priceL) out.priceL = +(out.total / out.liters).toFixed(3);
+  } else out.type = 'refeicao';
+  return out;
+}
+const mealByTime = t => { if (!t) return ''; const h = +t.slice(0, 2) + (+t.slice(3, 5)) / 60; return h < 10.5 ? 'Café da manhã' : h < 15.5 ? 'Almoço' : h < 17.5 ? 'Lanche' : 'Jantar'; };
+
+// ---------- nota: criar/editar ----------
+const pickFile = () => new Promise(res => { const f = $('#file'); f.value = ''; f.onchange = () => res(f.files[0] || null); f.click(); });
+
+async function receiptSheet(tripId, rid, file) {
+  const S = getS(), trip = trips.find(t => t.id === tripId);
+  let r = rid ? { ...(await dbGet('receipts', rid)) } : { id: uid(), tripId, type: 'refeicao', date: (todayIso() >= trip.start && todayIso() <= trip.end) ? todayIso() : trip.start, time: '', meal: '', people: 1, names: '', place: '', total: '', notes: '', fuel: 'Gasolina comum', liters: '', priceL: '', km: '', plate: S.plate, sub: 'Pedágio', photo: null };
+  let ocrCanvas = null;
+  if (file) { const s = await shrink(file); r.photo = s.blob; ocrCanvas = s.canvas; }
+  const photoUrl = r.photo ? objUrl(r.photo) : '';
+  const isNew = !rid;
+  openSheet(`<h2>${isNew ? 'Nova nota' : 'Editar nota'}</h2>
+    ${photoUrl ? `<img class="photo" id="r_img" src="${photoUrl}" alt="Foto da nota">` : ''}
+    <div class="row" style="margin-top:8px"><button class="btn sp" data-sa="photo">${photoUrl ? 'Trocar foto' : '📷 Tirar/escolher foto'}</button>${photoUrl ? '<button class="btn" data-sa="reocr">Reler</button>' : ''}</div>
+    <div class="status" id="r_status" style="display:none"></div>
+    <label>Tipo</label>
+    <div class="seg" id="r_type">${Object.entries(TYPES).map(([k, v]) => `<button type="button" data-t="${k}" class="${r.type === k ? 'on' : ''}">${v}</button>`).join('')}</div>
+    <div class="g2"><div><label>Data</label><input type="date" id="r_date" value="${r.date}"></div><div><label>Hora</label><input type="time" id="r_time" value="${r.time || ''}"></div></div>
+    <label id="l_place">Estabelecimento</label><input id="r_place" value="${esc(r.place)}">
+    <label>Valor total (R$)</label><input id="r_total" inputmode="decimal" value="${r.total === '' ? '' : String(r.total).replace('.', ',')}" placeholder="0,00">
+    <div id="b_refeicao">
+      <div class="g2"><div><label>Refeição</label><select id="r_meal">${MEALS.map(m => `<option ${r.meal === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
+      <div><label>Quantas pessoas</label><input id="r_people" type="number" min="1" inputmode="numeric" value="${r.people || 1}"></div></div>
+      <div class="muted" id="r_pp" style="margin-top:6px"></div>
+      <label>Quem estava junto (opcional)</label><input id="r_names" value="${esc(r.names)}" placeholder="Nomes / cargo / empresa">
+    </div>
+    <div id="b_combustivel">
+      <div class="g2"><div><label>Combustível</label><select id="r_fuel">${FUELS.map(m => `<option ${r.fuel === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
+      <div><label>Placa</label><input id="r_plate" value="${esc(r.plate)}" placeholder="ABC1D23"></div></div>
+      <div class="g2"><div><label>Litros</label><input id="r_liters" inputmode="decimal" value="${r.liters === '' ? '' : String(r.liters).replace('.', ',')}"></div>
+      <div><label>Preço por litro</label><input id="r_priceL" inputmode="decimal" value="${r.priceL === '' ? '' : String(r.priceL).replace('.', ',')}"></div></div>
+      <label>Km do hodômetro (opcional)</label><input id="r_km" inputmode="numeric" value="${r.km ?? ''}" placeholder="Ex.: 84210">
+    </div>
+    <div id="b_outros"><label>Categoria</label><select id="r_sub">${SUBS.map(m => `<option ${r.sub === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
+    <label>Observações (opcional)</label><textarea id="r_notes">${esc(r.notes)}</textarea>
+    <div class="acts">${isNew ? '' : '<button class="btn danger" data-sa="del">Excluir</button>'}<button class="btn" data-sa="close">Cancelar</button><button class="btn primary" data-sa="save">Salvar</button></div>`);
+
+  const $v = id => $('#' + id);
+  const setType = t => {
+    r.type = t;
+    document.querySelectorAll('#r_type button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
+    ['refeicao', 'combustivel', 'outros'].forEach(k => $('#b_' + k).style.display = k === t ? '' : 'none');
+    $('#l_place').textContent = t === 'combustivel' ? 'Posto' : t === 'refeicao' ? 'Restaurante / estabelecimento' : 'Descrição / local';
+    pp();
+  };
+  const pp = () => {
+    const n = Math.max(1, num($v('r_people').value)), v = num($v('r_total').value), lim = num(getS().mealLimit) || 70, ex = Math.max(0, Math.round((v - lim * n) * 100) / 100);
+    const el = $v('r_pp'); if (r.type !== 'refeicao' || !v) { el.innerHTML = ''; return; }
+    el.innerHTML = `${brl(v / n)} por pessoa · limite ${brl(lim)}/pessoa (${brl(lim * n)})` + (ex > 0 ? `<div style="color:var(--danger);font-weight:700;margin-top:4px">Excede em ${brl(ex)} → devolver à empresa</div>` : '<div style="color:var(--accent)">Dentro do limite</div>');
+  };
+  const status = (msg, pct) => { const s = $v('r_status'); s.style.display = msg ? 'block' : 'none'; s.innerHTML = msg ? esc(msg) + (pct != null ? `<div class="bar"><i style="width:${Math.round(pct * 100)}%"></i></div>` : '') : ''; };
+  const fill = o => {
+    if (o.type) setType(o.type);
+    if (o.date) $v('r_date').value = o.date;
+    if (o.time) { $v('r_time').value = o.time; if (!$v('r_meal').dataset.touched) $v('r_meal').value = mealByTime(o.time); }
+    if (o.place) $v('r_place').value = o.place;
+    if (o.total) $v('r_total').value = String(o.total.toFixed(2)).replace('.', ',');
+    if (o.fuel) $v('r_fuel').value = o.fuel;
+    if (o.liters) $v('r_liters').value = String(o.liters).replace('.', ',');
+    if (o.priceL) $v('r_priceL').value = String(o.priceL).replace('.', ',');
+    pp();
+  };
+  const runOcr = async () => {
+    if (!ocrCanvas && r.photo) { const i = await shrink(r.photo); ocrCanvas = i.canvas; }
+    if (!ocrCanvas) return;
+    status('Lendo a nota… (na primeira vez baixa o idioma, ~1,5 MB)', 0);
+    onProg = m => { if (m.status === 'recognizing text') status('Lendo a nota…', m.progress); };
+    try {
+      const text = await ocr(enhance(ocrCanvas));
+      const o = parseReceipt(text);
+      fill(o);
+      const got = ['date', 'time', 'total', 'place'].filter(k => o[k]).length;
+      status(got >= 3 ? 'Pronto! Confira os campos abaixo e ajuste o que precisar.' : 'Li só uma parte. Complete os campos que faltam.');
+      r.ocrText = text;
+    } catch (e) { status('Não consegui ler a foto. Preencha manualmente.'); console.error(e); }
+    onProg = null;
+  };
+  setType(r.type);
+  $v('r_type').onclick = e => { const b = e.target.closest('button'); if (b) setType(b.dataset.t); };
+  $v('r_meal').onchange = () => $v('r_meal').dataset.touched = '1';
+  ['r_people', 'r_total'].forEach(id => $v(id).oninput = pp);
+  const calc = () => { const t = num($v('r_total').value), l = num($v('r_liters').value); if (t && l && !$v('r_priceL').value) $v('r_priceL').value = (t / l).toFixed(3).replace('.', ','); };
+  $v('r_liters').onblur = calc; $v('r_total').onblur = calc;
+  if (isNew && !r.meal) $v('r_meal').value = '';
+  if (r.meal) $v('r_meal').value = r.meal;
+
+  sheet.onclick = async e => {
+    const a = e.target.closest('[data-sa]')?.dataset.sa; if (!a) return;
+    if (a === 'close') return closeSheet();
+    if (a === 'photo') { const f = await pickFile(); if (f) return receiptSheet(tripId, rid, f).then(() => { /* recria já com a nova foto */ }); return; }
+    if (a === 'reocr') return runOcr();
+    if (a === 'del') { if (!confirm('Excluir esta nota?')) return; await dbDel('receipts', r.id); await load(); closeSheet(); return render(); }
+    if (a === 'save') {
+      const total = num($v('r_total').value);
+      if (!total) return alert('Informe o valor total da nota.');
+      if (!$v('r_date').value) return alert('Informe a data.');
+      Object.assign(r, { type: r.type, date: $v('r_date').value, time: $v('r_time').value, place: $v('r_place').value.trim(), total, notes: $v('r_notes').value.trim() });
+      if (r.type === 'refeicao') Object.assign(r, { meal: $v('r_meal').value || mealByTime(r.time) || 'Refeição', people: Math.max(1, num($v('r_people').value)), names: $v('r_names').value.trim() });
+      if (r.type === 'combustivel') {
+        Object.assign(r, { fuel: $v('r_fuel').value, plate: $v('r_plate').value.trim().toUpperCase(), liters: num($v('r_liters').value), priceL: num($v('r_priceL').value), km: num($v('r_km').value) || '' });
+        if (r.plate && r.plate !== S.plate && !S.plate) setS({ ...S, plate: r.plate });
+      }
+      if (r.type === 'outros') r.sub = $v('r_sub').value;
+      await dbPut('receipts', r); await load(); closeSheet(); render();
+    }
+  };
+  if (file) runOcr();
+}
+
+// ---------- relatório ----------
+function summaryText(t, rs, S) {
+  const tt = totals(rs), L = [];
+  L.push(`Viagem: ${t.dest || t.name}  (${fdate(t.start)} a ${fdate(t.end)})`);
+  if (t.purpose) L.push(`Motivo: ${t.purpose}`);
+  L.push('');
+  const ref = rs.filter(r => r.type === 'refeicao');
+  if (ref.length) { L.push(`REFEIÇÕES — ${brl(tt.refeicao)}`); ref.forEach(r => L.push(`  ${fshort(r.date)} ${r.time || '--:--'}  ${r.meal || 'Refeição'}, ${r.people || 1} pessoa(s), ${r.place || '-'}: ${brl(num(r.total))}${mealExcess(r) > 0 ? ` (excede ${brl(mealExcess(r))})` : ''}`)); L.push(''); }
+  const fu = rs.filter(r => r.type === 'combustivel');
+  if (fu.length) { L.push(`COMBUSTÍVEL — ${brl(tt.combustivel)} (${tt.liters.toFixed(2).replace('.', ',')} L)`); fu.forEach(r => L.push(`  ${fshort(r.date)} ${r.place || '-'}, ${r.fuel}${num(r.liters) ? ', ' + String(r.liters).replace('.', ',') + ' L' : ''}${r.km ? ', ' + r.km + ' km' : ''}: ${brl(num(r.total))}`)); L.push(''); }
+  const ou = rs.filter(r => r.type === 'outros');
+  if (ou.length) { L.push(`OUTROS — ${brl(tt.outros)}`); ou.forEach(r => L.push(`  ${fshort(r.date)} ${r.sub}${r.place ? ' - ' + r.place : ''}: ${brl(num(r.total))}`)); L.push(''); }
+  const z = settle(t, rs);
+  L.push(`TOTAL GASTO: ${brl(tt.all)}`);
+  if (z.hasAdv) { L.push(`Adiantamento recebido: ${brl(z.adv)}`); L.push(`${z.saldo >= 0 ? 'Saldo restante do adiantamento' : 'Gasto acima do adiantamento'}: ${brl(Math.abs(z.saldo))}`); }
+  L.push(`Excesso de refeições (limite ${brl(num(S.mealLimit) || 70)}/pessoa, a devolver): ${brl(z.excess)}`);
+  L.push(z.net > 0 ? `TOTAL A DEVOLVER À EMPRESA: ${brl(z.net)}` : z.net < 0 ? `TOTAL A REEMBOLSAR AO COLABORADOR: ${brl(-z.net)}` : 'Sem diferenças a acertar.');
+  return L.join('\n');
+}
+function fuelStats(rs) {
+  const f = rs.filter(r => r.type === 'combustivel' && num(r.km) > 0).sort((a, b) => num(a.km) - num(b.km));
+  if (f.length < 2) return null;
+  const km = num(f[f.length - 1].km) - num(f[0].km);
+  const liters = f.slice(1).reduce((s, r) => s + num(r.liters), 0);
+  const cost = rs.filter(r => r.type === 'combustivel').reduce((s, r) => s + num(r.total), 0);
+  return { km, kml: liters ? km / liters : 0, perKm: km ? cost / km : 0 };
+}
+
+let lastPdf = null;
+function reportSheet(t) {
+  const S = getS(), rs = tripReceipts(t.id), tt = totals(rs);
+  lastPdf = null;
+  const subj = `Reembolso de viagem - ${t.dest || t.name} (${fdate(t.start)} a ${fdate(t.end)}) - ${S.name}`;
+  const body = `${S.bossName ? 'Prezado(a) ' + S.bossName + ',' : 'Prezado(a),'}\n\nSegue o relatório de despesas da viagem para aprovação (PDF com as notas fiscais em anexo).\n\n${summaryText(t, rs, S)}\n\nAtenciosamente,\n${S.name}${S.dept ? '\n' + S.dept : ''}`;
+  openSheet(`<h2>Relatório · ${esc(t.name)}</h2>
+    <div class="card row"><div class="sp muted">Total (${rs.length} notas)</div><div class="big">${brl(tt.all)}</div></div>
+    ${S.bossEmail ? `<div class="muted">Para: ${esc(S.bossEmail)}${S.cc ? ' · Cc: ' + esc(S.cc) : ''}</div>` : '<div class="status">Cadastre o e-mail do chefe em ⚙︎ Ajustes para preencher o destinatário automaticamente.</div>'}
+    <h3 class="sec">Texto do e-mail</h3><pre class="mail">${esc(body)}</pre>
+    <div class="status" id="p_status" style="display:none"></div>
+    <div class="acts"><button class="btn primary" data-sa="pdf">1. Gerar PDF com as fotos</button></div>
+    <div class="acts"><button class="btn" data-sa="share" disabled>2. Compartilhar PDF</button><button class="btn" data-sa="dl" disabled>Baixar PDF</button></div>
+    <div class="acts"><button class="btn" data-sa="mail">Abrir e-mail (texto)</button><button class="btn" data-sa="sent">Marcar como enviado</button></div>
+    <div class="muted" style="margin-top:10px">Dica: no iPhone, “Compartilhar PDF” → Mail anexa o arquivo; depois só digitar o destinatário. “Abrir e-mail” já preenche destinatário e texto, mas sem anexo.</div>
+    <div class="acts"><button class="btn" data-sa="close">Fechar</button></div>`);
+  const st = m => { const s = $('#p_status'); s.style.display = m ? 'block' : 'none'; s.textContent = m || ''; };
+  const fname = `Reembolso ${t.name} ${t.start}.pdf`.replace(/[^\w .\-À-ÿ]/g, '');
+  sheet.onclick = async e => {
+    const a = e.target.closest('[data-sa]')?.dataset.sa; if (!a) return;
+    if (a === 'close') return closeSheet();
+    if (a === 'pdf') {
+      st('Gerando PDF…');
+      try { lastPdf = await buildPdf(t, rs, S); st(`PDF pronto (${(lastPdf.size / 1024 / 1024).toFixed(1)} MB).`); sheet.querySelectorAll('[data-sa=share],[data-sa=dl]').forEach(b => b.disabled = false); }
+      catch (err) { st('Erro ao gerar o PDF: ' + err.message); console.error(err); }
+    }
+    if (a === 'dl' && lastPdf) { const x = document.createElement('a'); x.href = URL.createObjectURL(lastPdf); x.download = fname; document.body.appendChild(x); x.click(); x.remove(); }
+    if (a === 'share' && lastPdf) {
+      const f = new File([lastPdf], fname, { type: 'application/pdf' });
+      if (navigator.canShare && navigator.canShare({ files: [f] })) { try { await navigator.share({ files: [f], title: subj, text: subj }); } catch (err) { if (err.name !== 'AbortError') st('Não foi possível compartilhar: ' + err.message); } }
+      else st('Este navegador não compartilha arquivos. Use “Baixar PDF” e anexe no e-mail.');
+    }
+    if (a === 'mail') {
+      const q = `subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(body)}${S.cc ? '&cc=' + encodeURIComponent(S.cc) : ''}`;
+      location.href = `mailto:${encodeURIComponent(S.bossEmail || '')}?${q}`;
+    }
+    if (a === 'sent') { t.sentAt = todayIso(); await dbPut('trips', t); await load(); st('Marcado como enviado.'); render(); }
+  };
+}
+
+async function blobToDataUrl(b) { return new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(b); }); }
+async function buildPdf(t, rs, S) {
+  const { jsPDF } = window.jspdf, doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const W = 210, M = 14, CW = W - 2 * M; let y = M;
+  const need = h => { if (y + h > 284) { doc.addPage(); y = M; } };
+  const text = (s, x, yy, o = {}) => doc.text(String(s), x, yy, o);
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(15); text('Relatório de reembolso de despesas de viagem', M, y + 5); y += 11;
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
+  const kv = (k, v) => { if (!v) return; need(6); doc.setFont('helvetica', 'bold'); text(k + ':', M, y); doc.setFont('helvetica', 'normal'); const ls = doc.splitTextToSize(String(v), CW - 32); text(ls, M + 32, y); y += 5.2 * ls.length; };
+  kv('Colaborador', S.name + (S.dept ? ' - ' + S.dept : '')); kv('Destino', t.dest || t.name); kv('Período', `${fdate(t.start)} a ${fdate(t.end)}`); kv('Motivo', t.purpose); kv('Veículo', [...new Set(rs.filter(r => r.type === 'combustivel' && r.plate).map(r => r.plate))].join(', '));
+  kv('Emitido em', fdate(todayIso())); y += 3;
+
+  const table = (title, cols, rows, totalLabel, totalValue) => {
+    need(20); doc.setFont('helvetica', 'bold'); doc.setFontSize(11); text(title, M, y); y += 2.5;
+    const head = () => { doc.setFillColor(230, 236, 242); doc.rect(M, y, CW, 6.5, 'F'); doc.setFontSize(8.5); doc.setFont('helvetica', 'bold'); let x = M; cols.forEach(c => { c.a === 'r' ? text(c.h, x + c.w - 1.5, y + 4.4, { align: 'right' }) : text(c.h, x + 1.5, y + 4.4); x += c.w; }); y += 6.5; };
+    head(); doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5);
+    rows.forEach(r => {
+      const cells = cols.map(c => doc.splitTextToSize(String(c.v(r)).replace(/[^\x20-\x7E\u00C0-\u00FF]/g, ' ').replace(/\s+/g, ' ').trim(), c.w - 3).slice(0, 3)); const h = Math.max(...cells.map(c => c.length)) * 3.8 + 2.6;
+      if (y + h > 280) { doc.addPage(); y = M; head(); doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); }
+      let x = M; cols.forEach((c, i) => { cells[i].forEach((ln, k) => { c.a === 'r' ? text(ln, x + c.w - 1.5, y + 4 + k * 3.8, { align: 'right' }) : text(ln, x + 1.5, y + 4 + k * 3.8); }); x += c.w; });
+      doc.setDrawColor(220); doc.line(M, y + h, M + CW, y + h); y += h;
+    });
+    need(8); doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); text(totalLabel, M + CW - 40, y + 5, { align: 'right' }); text(totalValue, M + CW - 1.5, y + 5, { align: 'right' }); y += 11;
+  };
+  const tt = totals(rs);
+  const ref = rs.filter(r => r.type === 'refeicao');
+  if (ref.length) table('Refeições', [
+    { h: 'Data', w: 14, v: r => fdate(r.date).slice(0, 5) }, { h: 'Hora', w: 13, v: r => r.time || '' }, { h: 'Refeição', w: 21, v: r => r.meal || '' },
+    { h: 'Estabelecimento', w: 40, v: r => r.place || '' }, { h: 'Pess.', w: 11, a: 'r', v: r => r.people || 1 }, { h: 'Participantes', w: 26, v: r => r.names || '' }, { h: 'Valor', w: 24, a: 'r', v: r => brl(num(r.total)) }, { h: 'A devolver', w: 32, a: 'r', v: r => mealExcess(r) > 0 ? brl(mealExcess(r)) : '-' }], ref, 'Total refeições', brl(tt.refeicao));
+  const fu = rs.filter(r => r.type === 'combustivel');
+  if (fu.length) {
+    table('Combustível', [
+      { h: 'Data', w: 16, v: r => fdate(r.date).slice(0, 5) }, { h: 'Posto', w: 44, v: r => r.place || '' }, { h: 'Combustível', w: 28, v: r => r.fuel || '' },
+      { h: 'Litros', w: 16, a: 'r', v: r => num(r.liters) ? String(r.liters).replace('.', ',') : '' }, { h: 'R$/L', w: 16, a: 'r', v: r => num(r.priceL) ? num(r.priceL).toFixed(3).replace('.', ',') : '' }, { h: 'Km', w: 20, a: 'r', v: r => r.km || '' }, { h: 'Valor', w: 42, a: 'r', v: r => brl(num(r.total)) }], fu, 'Total combustível', brl(tt.combustivel));
+    const fs = fuelStats(rs); doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
+    const info = [`Litros abastecidos: ${tt.liters.toFixed(2).replace('.', ',')} L`]; if (fs) info.push(`Km rodados (hodômetro): ${fs.km.toLocaleString('pt-BR')} km`, `Consumo médio estimado: ${fs.kml.toFixed(1).replace('.', ',')} km/L`, `Custo por km: ${brl(fs.perKm)}`);
+    need(6); text(info.join('   |   '), M, y - 4.5, { maxWidth: CW }); y += 4;
+  }
+  const ou = rs.filter(r => r.type === 'outros');
+  if (ou.length) table('Outras despesas', [
+    { h: 'Data', w: 18, v: r => fdate(r.date).slice(0, 5) }, { h: 'Categoria', w: 42, v: r => r.sub || '' }, { h: 'Descrição', w: 92, v: r => r.place || '' }, { h: 'Valor', w: 30, a: 'r', v: r => brl(num(r.total)) }], ou, 'Total outras', brl(tt.outros));
+
+  const z = settle(t, rs), rows3 = [['TOTAL GASTO', brl(tt.all)]];
+  if (z.hasAdv) rows3.push(['ADIANTAMENTO RECEBIDO', brl(z.adv)], [z.saldo >= 0 ? 'SALDO RESTANTE DO ADIANTAMENTO' : 'GASTO ACIMA DO ADIANTAMENTO', brl(Math.abs(z.saldo))]);
+  rows3.push([`EXCESSO DE REFEIÇÕES (LIMITE ${brl(num(S.mealLimit) || 70)}/PESSOA)`, brl(z.excess)]);
+  rows3.push([z.net > 0 ? 'TOTAL A DEVOLVER À EMPRESA' : z.net < 0 ? 'TOTAL A REEMBOLSAR AO COLABORADOR' : 'SEM DIFERENÇA A ACERTAR', brl(Math.abs(z.net))]);
+  need(rows3.length * 9 + 30); doc.setFillColor(236, 247, 240); doc.rect(M, y, CW, rows3.length * 9 + 3, 'F'); doc.setFontSize(11);
+  rows3.forEach((r, i) => { const last = i === rows3.length - 1; doc.setFont('helvetica', last ? 'bold' : 'normal'); doc.setFontSize(last ? 12 : 10.5); text(r[0], M + 3, y + 8 + i * 9); text(r[1], M + CW - 3, y + 8 + i * 9, { align: 'right' }); });
+  y += rows3.length * 9 + 17;
+  doc.setDrawColor(90); doc.line(M, y, M + 78, y); doc.line(M + CW - 78, y, M + CW, y);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); text(S.name, M, y + 4); text(S.bossName ? 'Aprovação: ' + S.bossName : 'Aprovação do gestor', M + CW - 78, y + 4);
+
+  // anexos: uma foto por coluna, 2 por página
+  const withPhoto = rs.filter(r => r.photo);
+  for (let i = 0; i < withPhoto.length; i += 2) {
+    doc.addPage(); doc.setFont('helvetica', 'bold'); doc.setFontSize(11); text('Anexos - notas fiscais', M, M + 3);
+    for (let j = 0; j < 2 && i + j < withPhoto.length; j++) {
+      const r = withPhoto[i + j], alone = withPhoto.length - i === 1, x = M + j * (CW / 2 + 2), bw = alone ? CW : CW / 2 - 2;
+      const url = await blobToDataUrl(r.photo), img = await loadImg(r.photo);
+      let w = bw, h = w * img.naturalHeight / img.naturalWidth; if (h > 232) { h = 232; w = h * img.naturalWidth / img.naturalHeight; }
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5);
+      const cap = `${fdate(r.date)}${r.time ? ' ' + r.time : ''} - ${TYPES[r.type]}${r.type === 'refeicao' ? ' (' + (r.meal || '') + ', ' + (r.people || 1) + ' pess.)' : ''} - ${brl(num(r.total))}`;
+      text(doc.splitTextToSize(cap, bw), x, M + 11);
+      doc.addImage(url, 'JPEG', x, M + 19, w, h, undefined, 'FAST');
+    }
+  }
+  const n = doc.getNumberOfPages(); for (let p = 1; p <= n; p++) { doc.setPage(p); doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(120); text(`${S.name} · ${t.dest || t.name} · página ${p}/${n}`, W / 2, 291, { align: 'center' }); doc.setTextColor(0); }
+  return doc.output('blob');
+}
+
+// ---------- ajustes e backup ----------
+function settingsSheet() {
+  const S = getS();
+  openSheet(`<h2>Ajustes</h2>
+    <label>Seu nome (no relatório)</label><input id="s_name" value="${esc(S.name)}">
+    <label>Setor / cargo (opcional)</label><input id="s_dept" value="${esc(S.dept)}">
+    <label>Nome do chefe</label><input id="s_boss" value="${esc(S.bossName)}">
+    <label>E-mail do chefe</label><input id="s_email" type="email" inputmode="email" value="${esc(S.bossEmail)}">
+    <label>Cópia (Cc, opcional)</label><input id="s_cc" type="email" value="${esc(S.cc)}">
+    <label>Limite de refeição por pessoa (R$)</label><input id="s_lim" inputmode="decimal" value="${String(S.mealLimit).replace('.', ',')}">
+    <label>Placa padrão do veículo</label><input id="s_plate" value="${esc(S.plate)}">
+    <h3 class="sec">Backup</h3>
+    <div class="muted">Os dados ficam só neste aparelho. Faça um backup de vez em quando (limpar os dados do navegador apaga tudo).</div>
+    <div class="acts"><button class="btn" data-sa="export">Exportar backup</button><button class="btn" data-sa="import">Importar backup</button></div>
+    <div class="acts"><button class="btn" data-sa="close">Cancelar</button><button class="btn primary" data-sa="save">Salvar</button></div>`);
+  sheet.onclick = async e => {
+    const a = e.target.closest('[data-sa]')?.dataset.sa; if (!a) return;
+    if (a === 'close') return closeSheet();
+    if (a === 'save') { setS({ name: $('#s_name').value.trim() || defaults.name, dept: $('#s_dept').value.trim(), bossName: $('#s_boss').value.trim(), bossEmail: $('#s_email').value.trim(), cc: $('#s_cc').value.trim(), plate: $('#s_plate').value.trim().toUpperCase(), mealLimit: num($('#s_lim').value) || 70 }); closeSheet(); }
+    if (a === 'export') {
+      const data = { v: 1, settings: getS(), trips, receipts: await Promise.all(receipts.map(async r => ({ ...r, photo: r.photo ? await blobToDataUrl(r.photo) : null }))) };
+      const x = document.createElement('a'); x.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' })); x.download = `backup-reembolso-${todayIso()}.json`; document.body.appendChild(x); x.click(); x.remove();
+    }
+    if (a === 'import') {
+      const f = await pickFile(); if (!f) return;
+      try {
+        const d = JSON.parse(await f.text()); if (!d.trips || !d.receipts) throw new Error('arquivo inválido');
+        if (!confirm('Importar vai SUBSTITUIR os dados atuais deste aparelho. Continuar?')) return;
+        await dbClear('trips'); await dbClear('receipts');
+        for (const t of d.trips) await dbPut('trips', t);
+        for (const r of d.receipts) await dbPut('receipts', { ...r, photo: r.photo ? await (await fetch(r.photo)).blob() : null });
+        if (d.settings) setS(d.settings);
+        await load(); closeSheet(); render();
+      } catch (err) { alert('Não consegui importar: ' + err.message); }
+    }
+  };
+}
+
+// ---------- eventos globais ----------
+document.addEventListener('click', async e => {
+  const el = e.target.closest('#app [data-act]'); if (!el) return;
+  const a = el.dataset.act, id = el.dataset.id;
+  if (a === 'open') { view = { name: 'trip', tripId: id }; render(); scrollTo(0, 0); }
+  if (a === 'back') { view = { name: 'trips' }; render(); }
+  if (a === 'newTrip') tripSheet(null);
+  if (a === 'editTrip') tripSheet(trips.find(t => t.id === view.tripId));
+  if (a === 'settings') settingsSheet();
+  if (a === 'report') reportSheet(trips.find(t => t.id === view.tripId));
+  if (a === 'editReceipt') receiptSheet(view.tripId, id, null);
+  if (a === 'newReceipt') { const f = await pickFile(); receiptSheet(view.tripId, null, f); }
+});
+
+(async () => {
+  await openDb(); await load(); await seed(); await load(); render();
+  if (navigator.storage?.persist) navigator.storage.persist();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
+})();
