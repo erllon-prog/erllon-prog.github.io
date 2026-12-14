@@ -109,7 +109,7 @@ function renderTrip(app) {
   const rs = tripReceipts(t.id), tt = totals(rs);
   const label = r => r.type === 'refeicao' ? `${r.meal || 'Refeição'}${num(r.people) > 1 ? ` · ${r.people} pessoas` : ''}` : r.type === 'combustivel' ? `${r.fuel || 'Combustível'}${num(r.liters) ? ` · ${String(r.liters).replace('.', ',')} L` : ''}` : (r.sub || 'Outros');
   const warn = r => r.date < t.start || r.date > t.end;
-  const tab = view.tab || 'lista', segMap = Object.fromEntries(fuelSegments(t, rs).map(x => [x.endId, x])), fst = fuelStats(t, rs);
+  const tab = view.tab || 'lista';
   const photos = []; rs.forEach(r => { if (r.photo) photos.push({ r, k: 'nota', b: r.photo }); if (r.panel) photos.push({ r, k: 'painel', b: r.panel }); });
   const thumbs = r => `<div class="thumbs">${r.photo ? `<img class="thumb${r.panel ? ' sm' : ''}" data-act="viewPhoto" data-id="${r.id}" data-k="nota" src="${objUrl(r.photo)}" alt="">` : '<div class="thumb"></div>'}${r.panel ? `<img class="thumb sm" data-act="viewPhoto" data-id="${r.id}" data-k="painel" src="${objUrl(r.panel)}" alt="">` : ''}</div>`;
   app.innerHTML = `
@@ -129,7 +129,6 @@ function renderTrip(app) {
     <div class="row" style="margin-top:4px"><div class="sp muted">Excesso de refeições (limite ${brl(num(getS().mealLimit) || 70)}/pessoa)</div><b style="color:${z.excess > 0 ? 'var(--danger)' : 'inherit'}">${brl(z.excess)}</b></div>
     <div class="row" style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px"><div class="sp"><b>${z.net > 0 ? 'Devolver à empresa' : z.net < 0 ? 'Empresa reembolsa você' : 'Acerto'}</b></div><div class="big" style="color:${col(z.net)}">${brl(Math.abs(z.net))}</div></div>
   </div>`; })()}
-  ${rs.some(r => r.type === 'combustivel') ? `<div class="card"><b>Combustível</b>${fst ? `<div class="muted" style="margin-top:4px">${fN(fst.dist, 0)} km rodados (KM ${fst.kmIni.toLocaleString('pt-BR')} a ${fst.kmFim.toLocaleString('pt-BR')}) · ${fN(fst.litros)} L</div><div class="row" style="margin-top:6px"><div class="sp"><span class="big">${fN(fst.kml)}</span> km/L</div><div><b>${brl(fst.custoKm)}</b>/km</div></div>` : '<div class="muted" style="margin-top:4px">A média aparece com dois tanques cheios com KM (ou informe o KM ao sair em ✎).</div>'}</div>` : ''}
   ${rs.length ? `<button class="btn primary" style="width:100%" data-act="report">Relatório para o chefe</button>` : ''}
   ${rs.length ? `<div class="seg" style="margin:14px 0 4px"><button data-act="tab" data-tab="lista" class="${tab === 'lista' ? 'on' : ''}">Notas (${rs.length})</button><button data-act="tab" data-tab="fotos" class="${tab === 'fotos' ? 'on' : ''}">Fotos (${photos.length})</button></div>` : '<div class="empty">Nenhuma nota nesta viagem.<br>Toque em “+ Nota” e tire a foto do cupom.</div>'}
   ${tab === 'fotos' && rs.length ? (photos.length ? `<div class="gal">${photos.map(p => `<figure data-act="viewPhoto" data-id="${p.r.id}" data-k="${p.k}"><img src="${objUrl(p.b)}" alt=""><figcaption><b>${p.k === 'painel' ? 'Painel' : TYPES[p.r.type]}</b> · ${fshort(p.r.date)}${p.r.time ? ' ' + p.r.time : ''}<br>${p.k === 'painel' ? (p.r.km ? p.r.km.toLocaleString('pt-BR') + ' km' : '') : brl(num(p.r.total))}</figcaption></figure>`).join('')}</div>` : '<div class="empty">Nenhuma foto ainda.</div>') : rs.map(r => `
@@ -137,7 +136,7 @@ function renderTrip(app) {
       ${thumbs(r)}
       <div class="sp"><b>${esc(label(r))}</b>
         <div class="muted">${fshort(r.date)}${r.time ? ' ' + r.time : ''} · ${esc(r.place || 'sem nome')}</div>
-        ${r.type === 'combustivel' ? `<div class="muted">${r.plate ? esc(r.plate) : 'sem placa'} · ${num(r.km) ? num(r.km).toLocaleString('pt-BR') + ' km' : 'sem KM'}${r.full === false ? ' · parcial' : ''}</div>${segMap[r.id] ? `<span class="tag ok">média ${fN(segMap[r.id].kml)} km/L · ${brl(segMap[r.id].custoKm)}/km</span> ` : ''}` : ''}
+        ${r.type === 'combustivel' ? `<div class="muted">${r.plate ? esc(r.plate) : 'sem placa'} · ${num(r.km) ? num(r.km).toLocaleString('pt-BR') + ' km' : 'sem KM'}</div>` : ''}
         ${warn(r) ? '<span class="tag warn">data fora da viagem</span> ' : ''}${mealExcess(r) > 0 ? `<span class="tag" style="color:var(--danger);border-color:var(--danger)">excede ${brl(mealExcess(r))} · devolver</span>` : ''}</div>
       <b>${brl(num(r.total))}</b></div>`).join('')}
   <button class="btn primary fab" data-act="newReceipt">+ Nota</button>`;
@@ -151,7 +150,6 @@ function tripSheet(t) {
     <label>Nome da viagem</label><input id="t_name" value="${esc(t.name)}" placeholder="Ex.: Ribeirão Preto">
     <label>Destino</label><input id="t_dest" value="${esc(t.dest)}" placeholder="Cidade - UF">
     <div class="g2"><div><label>Ida</label><input type="date" id="t_start" value="${t.start}"></div><div><label>Volta</label><input type="date" id="t_end" value="${t.end}"></div></div>
-    <label>KM do painel ao sair (opcional, para a 1ª média)</label><input id="t_km" inputmode="numeric" value="${t.kmStart || ''}" placeholder="Ex.: 84000 (tanque cheio na saída)">
     <label>Quem viaja (separe por vírgula, inclua você)</label><input id="t_trav" value="${esc((t.travelers || []).join(', '))}" placeholder="Erllon, Mario">
     <label>Adiantamento recebido da empresa (R$)</label><input id="t_adv" inputmode="decimal" value="${t.advance ? String(t.advance).replace('.', ',') : ''}" placeholder="0,00">
     <label>Motivo da viagem (aparece no relatório)</label><textarea id="t_purpose" placeholder="Ex.: Reunião com fornecedor, visita técnica…">${esc(t.purpose)}</textarea>
@@ -165,7 +163,7 @@ function tripSheet(t) {
       await dbDel('trips', t.id); await load(); view = { name: 'trips' }; closeSheet(); return render();
     }
     if (a === 'saveTrip') {
-      const o = { ...t, id: t.id || uid(), name: $('#t_name').value.trim(), dest: $('#t_dest').value.trim(), start: $('#t_start').value, end: $('#t_end').value, purpose: $('#t_purpose').value.trim(), advance: num($('#t_adv').value), travelers: $('#t_trav').value.split(',').map(x => x.trim()).filter(Boolean), kmStart: num($('#t_km').value) || '' };
+      const o = { ...t, id: t.id || uid(), name: $('#t_name').value.trim(), dest: $('#t_dest').value.trim(), start: $('#t_start').value, end: $('#t_end').value, purpose: $('#t_purpose').value.trim(), advance: num($('#t_adv').value), travelers: $('#t_trav').value.split(',').map(x => x.trim()).filter(Boolean) };
       if (!o.name) o.name = o.dest || 'Viagem';
       if (!o.dest) o.dest = o.name;
       if (!o.start || !o.end || o.end < o.start) return alert('Confira as datas de ida e volta.');
@@ -238,30 +236,11 @@ function parseReceipt(text) {
   } else out.type = 'refeicao';
   return out;
 }
-const mealByTime = t => { if (!t) return ''; const h = +t.slice(0, 2) + (+t.slice(3, 5)) / 60; return h < 10.5 ? 'Café da manhã' : h < 15.5 ? 'Almoço' : h < 17.5 ? 'Lanche' : 'Jantar'; };
+const mealByTime = t => { if (!t) return ''; const h = +t.slice(0, 2) + (+t.slice(3, 5)) / 60; return h < 5 ? 'Jantar' : h < 10.5 ? 'Café da manhã' : h < 16.5 ? 'Almoço' : 'Jantar'; }; // até 10:30 café, 10:30–16:30 almoço, depois jantar
 
-// ---------- combustível: média entre tanques cheios (mesmo conceito do Média Flex) ----------
-function fuelSegments(t, rs) {
-  const f = rs.filter(r => r.type === 'combustivel' && num(r.km) > 0).sort((a, b) => num(a.km) - num(b.km) || (a.date + (a.time || '')).localeCompare(b.date + (b.time || '')));
-  const segs = []; let base = num(t.kmStart) > 0 ? num(t.kmStart) : null, accL = 0, accC = 0;
-  f.forEach(r => {
-    if (base == null) { if (r.full !== false) { base = num(r.km); accL = accC = 0; } return; }
-    accL += num(r.liters); accC += num(r.total);
-    if (r.full !== false) {
-      const dist = num(r.km) - base;
-      if (dist > 0 && accL > 0) segs.push({ endId: r.id, kmIni: base, kmFim: num(r.km), dist, litros: accL, custo: accC, kml: dist / accL, custoKm: accC / dist });
-      base = num(r.km); accL = accC = 0;
-    }
-  });
-  return segs;
-}
-function fuelStats(t, rs) {
-  const s = fuelSegments(t, rs); if (!s.length) return null;
-  const dist = s.reduce((a, x) => a + x.dist, 0), litros = s.reduce((a, x) => a + x.litros, 0), custo = s.reduce((a, x) => a + x.custo, 0);
-  return { segs: s, dist, litros, kml: dist / litros, custoKm: custo / dist, kmIni: s[0].kmIni, kmFim: s[s.length - 1].kmFim };
-}
+// ---------- combustível: só compõe o relatório do adiantamento (sem cálculo de média) ----------
 const fN = (n, d = 2) => (+n).toLocaleString('pt-BR', { minimumFractionDigits: d, maximumFractionDigits: d });
-const fuelDesc = r => (r.desc && r.desc.trim()) || `Abastecimento ${r.fuel || 'combustível'}${num(r.liters) ? ' ' + fN(num(r.liters), 3) + ' L' : ''}${r.plate ? ' - Placa ' + r.plate : ''}${num(r.km) ? ' - KM ' + num(r.km).toLocaleString('pt-BR') : ''}${r.full === false ? ' (parcial)' : ''}`;
+const fuelDesc = r => (r.desc && r.desc.trim()) || `Abastecimento ${r.fuel || 'combustível'}${num(r.liters) ? ' ' + fN(num(r.liters), 3) + ' L' : ''}${r.plate ? ' - Placa ' + r.plate : ''}${num(r.km) ? ' - KM ' + num(r.km).toLocaleString('pt-BR') : ''}`;
 
 // ---------- leitura por IA (mesma função ler-foto do Média Flex / Contas) ----------
 const toB64 = b => new Promise((res, rej) => { const f = new FileReader(); f.onload = () => res(String(f.result).split(',')[1]); f.onerror = () => rej(new Error('falha ao ler a foto')); f.readAsDataURL(b); });
@@ -309,7 +288,7 @@ const pickFile = () => new Promise(res => { const f = $('#file'); f.value = ''; 
 
 async function receiptSheet(tripId, rid, file) {
   const S = getS(), trip = trips.find(t => t.id === tripId), trav = trip.travelers || [];
-  let r = rid ? { ...(await dbGet('receipts', rid)) } : { id: uid(), tripId, type: 'refeicao', date: (todayIso() >= trip.start && todayIso() <= trip.end) ? todayIso() : trip.start, time: '', meal: '', people: trav.length || 1, who: trav.slice(), extra: 0, names: '', place: '', cnpj: '', total: '', notes: '', fuel: 'Gasolina comum', liters: '', priceL: '', km: '', plate: S.plate, full: true, desc: '', sub: 'Pedágio', photo: null, panel: null };
+  let r = rid ? { ...(await dbGet('receipts', rid)) } : { id: uid(), tripId, type: 'refeicao', date: (todayIso() >= trip.start && todayIso() <= trip.end) ? todayIso() : trip.start, time: '', meal: '', people: trav.length || 1, who: trav.slice(), extra: 0, names: '', place: '', cnpj: '', total: '', notes: '', fuel: 'Gasolina comum', liters: '', priceL: '', km: '', plate: S.plate, desc: '', sub: 'Pedágio', photo: null, panel: null };
   let ocrCanvas = null, descTouched = !!r.desc;
   if (file) { const s = await shrink(file); r.photo = s.blob; ocrCanvas = s.canvas; }
   const isNew = !rid, imgSrc = b => b ? `src="${objUrl(b)}"` : 'hidden';
@@ -341,8 +320,6 @@ async function receiptSheet(tripId, rid, file) {
       <div class="g2"><div><label>Litros</label><input id="r_liters" inputmode="decimal" value="${r.liters === '' ? '' : String(r.liters).replace('.', ',')}"></div>
       <div><label>Preço por litro</label><input id="r_priceL" inputmode="decimal" value="${r.priceL === '' ? '' : String(r.priceL).replace('.', ',')}"></div></div>
       <label>KM do painel</label><input id="r_km" inputmode="numeric" value="${r.km ?? ''}" placeholder="Ex.: 84210">
-      <div style="margin-top:10px"><label class="chk"><input type="checkbox" id="r_full" ${r.full !== false ? 'checked' : ''}> Tanque cheio (entra no cálculo da média)</label></div>
-      <div class="muted" id="r_media" style="margin-top:6px"></div>
       <label>Descrição (vai no relatório: placa e KM)</label><textarea id="r_desc"></textarea>
     </div>
     <div id="b_outros"><label>Categoria</label><select id="r_sub">${SUBS.map(m => `<option ${r.sub === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
@@ -353,18 +330,13 @@ async function receiptSheet(tripId, rid, file) {
   const stTile = (k, msg, cls) => { const e = $v('st_' + k); e.textContent = msg || ''; e.className = 'tst ' + (cls || ''); };
   const status = (msg, pct) => { const s = $v('r_status'); s.style.display = msg ? 'block' : 'none'; s.innerHTML = msg ? esc(msg) + (pct != null ? `<div class="bar"><i style="width:${Math.round(pct * 100)}%"></i></div>` : '') : ''; };
   const people = () => { const ex = Math.max(0, num($v('r_extra').value)), ch = document.querySelectorAll('#r_who input:checked').length; return Math.max(1, trav.length ? ch + ex : ex); };
-  const autoDesc = () => fuelDesc({ fuel: $v('r_fuel').value, liters: num($v('r_liters').value) || '', plate: $v('r_plate').value.trim().toUpperCase(), km: num($v('r_km').value) || '', full: $v('r_full').checked });
-  const curSeg = () => {
-    const snap = { id: r.id, type: 'combustivel', date: $v('r_date').value, time: $v('r_time').value, km: num($v('r_km').value), liters: num($v('r_liters').value), total: num($v('r_total').value), full: $v('r_full').checked };
-    return fuelSegments(trip, [...receipts.filter(x => x.tripId === tripId && x.id !== r.id), snap]).find(s => s.endId === r.id);
-  };
+  const autoDesc = () => fuelDesc({ fuel: $v('r_fuel').value, liters: num($v('r_liters').value) || '', plate: $v('r_plate').value.trim().toUpperCase(), km: num($v('r_km').value) || '' });
   const pp = () => {
     $v('r_people').value = people();
     const n = Math.max(1, num($v('r_people').value)), v = num($v('r_total').value), lim = num(getS().mealLimit) || 70, ex = Math.max(0, Math.round((v - lim * n) * 100) / 100);
     const el = $v('r_pp'); if (r.type === 'refeicao' && v) el.innerHTML = `${brl(v / n)} por pessoa · limite ${brl(lim)}/pessoa (${brl(lim * n)})` + (ex > 0 ? `<div style="color:var(--danger);font-weight:700;margin-top:4px">Excede em ${brl(ex)} → devolver à empresa</div>` : '<div style="color:var(--accent)">Dentro do limite</div>'); else el.innerHTML = '';
     if (r.type === 'combustivel') {
       if (!descTouched) $v('r_desc').value = autoDesc();
-      const s = curSeg(); $v('r_media').innerHTML = s ? `Média deste trecho: <b>${fN(s.kml)} km/L</b> · ${fN(s.dist, 0)} km ÷ ${fN(s.litros, 2)} L · ${brl(s.custoKm)}/km` : 'Média: precisa de dois tanques cheios com KM (ou o KM ao sair, em editar viagem).';
     }
   };
   const setType = t => {
@@ -389,7 +361,7 @@ async function receiptSheet(tripId, rid, file) {
     if (o.km && !$v('r_km').dataset.painel) $v('r_km').value = o.km;
     pp();
   };
-  const lastKm = () => Math.max(num(trip.kmStart), ...receipts.filter(x => x.tripId === tripId && x.id !== r.id).map(x => num(x.km)), 0) || undefined;
+  const lastKm = () => Math.max(...receipts.filter(x => x.tripId === tripId && x.id !== r.id).map(x => num(x.km)), 0) || undefined;
 
   const readNota = async () => {
     if (!ocrCanvas && r.photo) ocrCanvas = (await shrink(r.photo)).canvas;
@@ -433,7 +405,7 @@ async function receiptSheet(tripId, rid, file) {
   $v('r_meal').onchange = () => $v('r_meal').dataset.touched = '1';
   $v('r_desc').oninput = () => { descTouched = true; };
   ['r_extra', 'r_total', 'r_liters', 'r_km', 'r_plate', 'r_priceL', 'r_date', 'r_time'].forEach(id => $v(id).oninput = pp);
-  $v('r_full').onchange = pp; $v('r_fuel').onchange = pp;
+  $v('r_fuel').onchange = pp;
   document.querySelectorAll('#r_who input').forEach(i => i.onchange = pp);
   const calc = () => { const t = num($v('r_total').value), l = num($v('r_liters').value); if (t && l && !$v('r_priceL').value) $v('r_priceL').value = (t / l).toFixed(3).replace('.', ','); pp(); };
   $v('r_liters').onblur = calc; $v('r_total').onblur = calc;
@@ -455,7 +427,7 @@ async function receiptSheet(tripId, rid, file) {
       Object.assign(r, { date: $v('r_date').value, time: $v('r_time').value, place: $v('r_place').value.trim(), cnpj: $v('r_cnpj').value.trim(), total, notes: $v('r_notes').value.trim() });
       if (r.type === 'refeicao') Object.assign(r, { meal: $v('r_meal').value || mealByTime(r.time) || 'Refeição', people: people(), who: [...document.querySelectorAll('#r_who input:checked')].map(i => i.value), extra: trav.length ? Math.max(0, num($v('r_extra').value)) : 0, guests: $v('r_names').value.trim(), names: [...[...document.querySelectorAll('#r_who input:checked')].map(i => i.value), ...($v('r_names').value.trim() ? [$v('r_names').value.trim()] : [])].join(', ') });
       if (r.type === 'combustivel') {
-        Object.assign(r, { fuel: $v('r_fuel').value, plate: $v('r_plate').value.trim().toUpperCase().replace(/[^A-Z0-9]/g, ''), liters: num($v('r_liters').value), priceL: num($v('r_priceL').value), km: num($v('r_km').value) || '', full: $v('r_full').checked, desc: descTouched ? $v('r_desc').value.trim() : '' });
+        Object.assign(r, { fuel: $v('r_fuel').value, plate: $v('r_plate').value.trim().toUpperCase().replace(/[^A-Z0-9]/g, ''), liters: num($v('r_liters').value), priceL: num($v('r_priceL').value), km: num($v('r_km').value) || '', desc: descTouched ? $v('r_desc').value.trim() : '' });
         if (r.plate && !S.plate) setS({ ...S, plate: r.plate });
       }
       if (r.type === 'outros') r.sub = $v('r_sub').value;
@@ -585,14 +557,11 @@ async function buildPdf(t, rs, S) {
     { h: 'A devolver', w: 30, a: 'r', v: r => mealExcess(r) > 0 ? brl(mealExcess(r)) + '\n(limite ' + brl((num(S.mealLimit) || 70) * Math.max(1, num(r.people))) + ')' : '-' }], ref, 'Total refeições', brl(tt.refeicao));
   const fu = rs.filter(r => r.type === 'combustivel');
   if (fu.length) {
-    const segMap = Object.fromEntries(fuelSegments(t, rs).map(x => [x.endId, x])), st = fuelStats(t, rs);
     table('Combustível - detalhamento', [
-      { h: 'Data', w: 20, v: r => fdate(r.date) + (r.time ? '\n' + r.time : '') }, { h: 'Posto', w: 38, v: place }, { h: 'Descrição', w: 60, v: fuelDesc },
-      { h: 'Litros', w: 16, a: 'r', v: r => num(r.liters) ? fN(num(r.liters), 3) : '' }, { h: 'Média', w: 24, a: 'r', v: r => segMap[r.id] ? fN(segMap[r.id].kml) + ' km/L\n' + fN(segMap[r.id].dist, 0) + ' km' : '-' },
-      { h: 'Valor', w: 24, a: 'r', v: r => brl(num(r.total)) }], fu, 'Total combustível', brl(tt.combustivel));
-    doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
-    const info = [`Litros abastecidos: ${fN(tt.liters)} L`]; if (st) info.push(`Km rodados: ${fN(st.dist, 0)} km (KM ${st.kmIni.toLocaleString('pt-BR')} a ${st.kmFim.toLocaleString('pt-BR')})`, `Média: ${fN(st.kml)} km/L`, `Custo por km: ${brl(st.custoKm)}`);
-    const il = doc.splitTextToSize(info.join('   |   '), CW); need(il.length * 4 + 4); text(il, M, y - 2); y += il.length * 4 + 4;
+      { h: 'Data', w: 20, v: r => fdate(r.date) + (r.time ? '\n' + r.time : '') }, { h: 'Posto', w: 34, v: place }, { h: 'Descrição', w: 44, v: fuelDesc },
+      { h: 'Placa', w: 18, v: r => r.plate || '' }, { h: 'KM', w: 18, a: 'r', v: r => num(r.km) ? num(r.km).toLocaleString('pt-BR') : '' }, { h: 'Litros', w: 18, a: 'r', v: r => num(r.liters) ? fN(num(r.liters), 3) : '' },
+      { h: 'Valor', w: 30, a: 'r', v: r => brl(num(r.total)) }], fu, 'Total combustível', brl(tt.combustivel));
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9); text(`Litros abastecidos no total: ${fN(tt.liters)} L`, M, y - 2); y += 4;
   }
   const ou = rs.filter(r => r.type === 'outros');
   if (ou.length) table('Outras despesas - detalhamento', [
