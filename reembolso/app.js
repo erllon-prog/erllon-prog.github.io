@@ -52,7 +52,11 @@ const urls = [];
 const objUrl = b => { const u = URL.createObjectURL(b); urls.push(u); return u; };
 async function load() { trips = await dbAll('trips'); receipts = await dbAll('receipts'); }
 async function seed() {
-  if (trips.length || localStorage.getItem('rb_seeded')) return;
+  // limpeza única: viagem de exemplo antiga (id aleatório, sem notas) dá lugar à de id fixo, para não duplicar entre aparelhos
+  let legacy = false;
+  for (const t of trips) if (!t.synced && !t.seed && t.id !== 'viagem-ribeirao-preto-2026-12-14' && t.name === 'Ribeirão Preto' && t.start === '2026-12-14' && !receipts.some(r => r.tripId === t.id)) { await dbDel('trips', t.id); legacy = true; }
+  trips = await dbAll('trips');
+  if (trips.length || (localStorage.getItem('rb_seeded') && !legacy)) return;
   await dbPut('trips', { id: 'viagem-ribeirao-preto-2026-12-14', seed: true, dirty: true, updatedAt: 1, name: 'Ribeirão Preto', dest: 'Ribeirão Preto - SP', start: '2026-12-14', end: '2026-12-17', purpose: '', advance: 850, travelers: ['Erllon', 'Mario'], createdAt: Date.now() });
   localStorage.setItem('rb_seeded', '1');
 }
