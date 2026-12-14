@@ -18,7 +18,7 @@ const TYPES = { refeicao: 'Refeição', combustivel: 'Combustível', outros: 'Ou
 // ---------- configurações (localStorage) ----------
 const defaults = { name: 'Erllon Valente', bossName: '', bossEmail: '', cc: '', plate: '', dept: '', mealLimit: 70, matricula: '', costCenter: '' };
 const getS = () => { try { return { ...defaults, ...JSON.parse(localStorage.getItem('rb_settings') || '{}') }; } catch { return { ...defaults }; } };
-const setS = s => localStorage.setItem('rb_settings', JSON.stringify(s));
+const setS = (s, remote) => { localStorage.setItem('rb_settings', JSON.stringify(s)); if (!remote) { localStorage.setItem('rb_cfg_dirty', '1'); localStorage.setItem('rb_cfg_ms', Date.now()); if (typeof syncSoon === 'function') syncSoon(); } };
 
 // ---------- login (mesmo Supabase dos outros apps; só liga a leitura por IA) ----------
 const CFG = window.COMUM_CONFIG || null;
@@ -27,8 +27,8 @@ const aiOn = () => !!session;
 function initAuth() {
   if (!CFG || !window.supabase) return;
   sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'pkce' } });
-  sb.auth.getSession().then(({ data }) => { session = data.session; });
-  sb.auth.onAuthStateChange((_e, s) => { session = s; });
+  sb.auth.getSession().then(({ data }) => { session = data.session; if (session) syncSoon(); else setSync('idle'); });
+  sb.auth.onAuthStateChange((_e, s) => { session = s; if (s) syncSoon(); else setSync('idle'); });
 }
 
 // ---------- IndexedDB ----------
@@ -53,7 +53,7 @@ const objUrl = b => { const u = URL.createObjectURL(b); urls.push(u); return u; 
 async function load() { trips = await dbAll('trips'); receipts = await dbAll('receipts'); }
 async function seed() {
   if (trips.length || localStorage.getItem('rb_seeded')) return;
-  await dbPut('trips', { id: uid(), name: 'Ribeirão Preto', dest: 'Ribeirão Preto - SP', start: '2026-12-14', end: '2026-12-17', purpose: '', advance: 850, travelers: ['Erllon', 'Mario'], createdAt: Date.now() });
+  await dbPut('trips', { id: 'viagem-ribeirao-preto-2026-12-14', seed: true, dirty: true, updatedAt: 1, name: 'Ribeirão Preto', dest: 'Ribeirão Preto - SP', start: '2026-12-14', end: '2026-12-17', purpose: '', advance: 850, travelers: ['Erllon', 'Mario'], createdAt: Date.now() });
   localStorage.setItem('rb_seeded', '1');
 }
 const tripReceipts = id => receipts.filter(r => r.tripId === id).sort((a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || '')));
@@ -80,6 +80,92 @@ function openSheet(html) { sheet.innerHTML = html; sheet.style.display = sheetbg
 function closeSheet() { sheet.style.display = sheetbg.style.display = 'none'; sheet.innerHTML = ''; }
 sheetbg.onclick = () => closeSheet();
 
+// ---------- sincronização com o Supabase (tabelas reemb_*; fotos no bucket privado "reembolso") ----------
+const pend = () => { try { return JSON.parse(localStorage.getItem('rb_pdel') || '[]'); } catch { return []; } };
+const setPend = q => localStorage.setItem('rb_pdel', JSON.stringify(q));
+const stamp = o => { o.updatedAt = Date.now(); o.dirty = true; return o; };
+let syncing = false, syncTimer = null, syncState = 'idle', syncErr = '';
+const syncSoon = () => { clearTimeout(syncTimer); syncTimer = setTimeout(syncAll, 700); };
+async function save(store, o) { await dbPut(store, stamp(o)); syncSoon(); return o; }
+async function remove(store, id) {
+  const o = await dbGet(store, id); await dbDel(store, id);
+  if (o && o.synced) setPend([...pend(), { s: store, id, fp: o.fotoPath, pp: o.painelPath }]);
+  syncSoon();
+}
+const nz = v => (v === '' || v == null || Number.isNaN(v) || v === 0) ? null : v;
+const tripToRow = t => ({ id: t.id, nome: t.name, destino: t.dest || null, inicio: t.start, fim: t.end, motivo: t.purpose || null, adiantamento: num(t.advance), viajantes: t.travelers || [], enviado_em: t.sentAt || null, atualizado_ms: t.updatedAt || Date.now() });
+const rowToTrip = r => ({ id: r.id, name: r.nome, dest: r.destino || '', start: r.inicio, end: r.fim, purpose: r.motivo || '', advance: Number(r.adiantamento) || 0, travelers: r.viajantes || [], sentAt: r.enviado_em || undefined, updatedAt: Number(r.atualizado_ms), dirty: false, synced: true });
+const recToRow = r => ({ id: r.id, viagem_id: r.tripId, tipo: r.type, data: r.date, hora: r.time || null, refeicao: r.type === 'refeicao' ? (r.meal || null) : null, pessoas: r.type === 'refeicao' ? Math.max(1, num(r.people)) : null, quem: r.type === 'refeicao' ? (r.who || []) : null, extras: r.type === 'refeicao' ? (num(r.extra) || 0) : null, convidados: r.guests || null, nomes: r.names || null, estabelecimento: r.place || null, cnpj: r.cnpj || null, total: num(r.total), litros: r.type === 'combustivel' ? nz(num(r.liters)) : null, preco_litro: r.type === 'combustivel' ? nz(num(r.priceL)) : null, combustivel: r.type === 'combustivel' ? (r.fuel || null) : null, placa: r.plate || null, km: nz(Math.round(num(r.km))), descricao: r.desc || null, categoria: r.type === 'outros' ? (r.sub || null) : null, obs: r.notes || null, foto_path: r.fotoPath || null, painel_path: r.painelPath || null, atualizado_ms: r.updatedAt || Date.now() });
+const rowToRec = r => ({ id: r.id, tripId: r.viagem_id, type: r.tipo, date: r.data, time: r.hora || '', meal: r.refeicao || '', people: r.pessoas || 1, who: r.quem || [], extra: r.extras || 0, guests: r.convidados || '', names: r.nomes || '', place: r.estabelecimento || '', cnpj: r.cnpj || '', total: Number(r.total), liters: r.litros == null ? '' : Number(r.litros), priceL: r.preco_litro == null ? '' : Number(r.preco_litro), fuel: r.combustivel || 'Gasolina comum', plate: r.placa || '', km: r.km == null ? '' : r.km, desc: r.descricao || '', sub: r.categoria || 'Outros', notes: r.obs || '', fotoPath: r.foto_path || null, painelPath: r.painel_path || null, updatedAt: Number(r.atualizado_ms), dirty: false, synced: true });
+const chk = async p => { const { error, data } = await p; if (error) throw new Error(error.message); return data; };
+function setSync(st, err) { syncState = st; syncErr = err || ''; const e = document.getElementById('syncline'); if (e) e.innerHTML = syncLabel(); }
+function syncLabel() {
+  if (!sb) return '';
+  if (!session) return '<span style="color:var(--warn)">⚠︎ Só neste aparelho. Entre em Ajustes para salvar na sua conta e sincronizar.</span>';
+  const n = trips.filter(x => x.dirty).length + receipts.filter(x => x.dirty).length;
+  if (syncState === 'sync') return '☁︎ Sincronizando…';
+  if (syncState === 'err') return `<span style="color:var(--danger)">☁︎ Não sincronizou (${esc(syncErr)}). ${n} item(ns) pendente(s); tento de novo sozinho.</span>`;
+  return n ? `☁︎ ${n} item(ns) aguardando sincronizar` : '<span style="color:var(--accent)">☁︎ Salvo na sua conta</span>';
+}
+async function syncAll() {
+  if (!sb || !session || syncing || !navigator.onLine) return;
+  syncing = true; setSync('sync'); let changed = false;
+  try {
+    const uidU = session.user.id, bucket = sb.storage.from('reembolso');
+    // 1) exclusões feitas aqui
+    const rest = [];
+    for (const d of pend()) {
+      try { await chk(sb.from(d.s === 'trips' ? 'reemb_viagens' : 'reemb_notas').delete().eq('id', d.id)); const ps = [d.fp, d.pp].filter(Boolean); if (ps.length) await bucket.remove(ps); } catch { rest.push(d); }
+    }
+    setPend(rest);
+    // 2) viagens: baixar o que mudou e subir o que foi alterado aqui
+    const remoteTrips = await chk(sb.from('reemb_viagens').select('*'));
+    await load();
+    const rT = new Map(remoteTrips.map(x => [x.id, x]));
+    for (const row of remoteTrips) { const l = trips.find(x => x.id === row.id); if (!l || (l.seed && !l.synced) || (!l.dirty && Number(row.atualizado_ms) > (l.updatedAt || 0))) { await dbPut('trips', rowToTrip(row)); changed = true; } }
+    for (const l of trips) if (!rT.has(l.id) && l.synced && !l.dirty) { await dbDel('trips', l.id); changed = true; }
+    await load();
+    for (const l of trips.filter(x => x.dirty || !x.synced)) {
+      await chk(sb.from('reemb_viagens').upsert(tripToRow(l)));
+      const cur = await dbGet('trips', l.id); if (cur) await dbPut('trips', { ...cur, synced: true, seed: false, dirty: cur.updatedAt !== l.updatedAt }); changed = true;
+    }
+    // 3) notas e fotos
+    const remoteRecs = await chk(sb.from('reemb_notas').select('*'));
+    await load();
+    const rR = new Map(remoteRecs.map(x => [x.id, x]));
+    for (const row of remoteRecs) {
+      const l = receipts.find(x => x.id === row.id);
+      if (!l || (!l.dirty && Number(row.atualizado_ms) > (l.updatedAt || 0)) || (l && !l.photo && row.foto_path) || (l && !l.panel && row.painel_path && !l.dirty)) {
+        const n = { ...(l && l.dirty ? l : rowToRec(row)), photo: l?.photo || null, panel: l?.panel || null };
+        if (row.foto_path && !n.photo) { const { data } = await bucket.download(row.foto_path); if (data) n.photo = data; }
+        if (row.painel_path && !n.panel) { const { data } = await bucket.download(row.painel_path); if (data) n.panel = data; }
+        await dbPut('receipts', n); changed = true;
+      }
+    }
+    for (const l of receipts) if (!rR.has(l.id) && l.synced && !l.dirty) { await dbDel('receipts', l.id); changed = true; }
+    await load();
+    for (const l of receipts.filter(x => x.dirty || !x.synced)) {
+      const r = { ...l };
+      if (r.photo && (!r.fotoPath || r.photoNew)) { r.fotoPath = `${uidU}/${r.id}-nota.jpg`; await chk(bucket.upload(r.fotoPath, r.photo, { upsert: true, contentType: 'image/jpeg' })); }
+      if (r.panel && (!r.painelPath || r.panelNew)) { r.painelPath = `${uidU}/${r.id}-painel.jpg`; await chk(bucket.upload(r.painelPath, r.panel, { upsert: true, contentType: 'image/jpeg' })); }
+      await chk(sb.from('reemb_notas').upsert(recToRow(r)));
+      const cur = await dbGet('receipts', l.id);
+      if (cur) await dbPut('receipts', { ...cur, fotoPath: r.fotoPath, painelPath: r.painelPath, photoNew: cur.photoNew && cur.updatedAt !== l.updatedAt, panelNew: cur.panelNew && cur.updatedAt !== l.updatedAt, synced: true, dirty: cur.updatedAt !== l.updatedAt });
+      changed = true;
+    }
+    // 4) ajustes (nome, e-mail do chefe, limite...)
+    const cf = (await chk(sb.from('reemb_config').select('*').eq('user_id', uidU).maybeSingle()));
+    const lms = +localStorage.getItem('rb_cfg_ms') || 0;
+    if (localStorage.getItem('rb_cfg_dirty')) { const ms = Date.now(); await chk(sb.from('reemb_config').upsert({ user_id: uidU, dados: getS(), atualizado_ms: ms })); localStorage.setItem('rb_cfg_ms', ms); localStorage.removeItem('rb_cfg_dirty'); }
+    else if (cf && Number(cf.atualizado_ms) > lms) { localStorage.setItem('rb_settings', JSON.stringify(cf.dados || {})); localStorage.setItem('rb_cfg_ms', cf.atualizado_ms); changed = true; }
+    await load(); setSync('ok');
+  } catch (e) { console.warn('sync', e); setSync('err', e.message || 'erro'); }
+  finally { syncing = false; }
+  if (changed && sheet.style.display !== 'block') render();
+}
+window.addEventListener('online', syncSoon);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) syncSoon(); });
+
 // ---------- telas ----------
 function render() {
   urls.splice(0).forEach(u => URL.revokeObjectURL(u));
@@ -92,6 +178,7 @@ function renderTrips(app) {
   const list = [...trips].sort((a, b) => b.start.localeCompare(a.start));
   app.innerHTML = `
   <header class="top"><h1>Viagens</h1><button class="ib" data-act="settings" aria-label="Ajustes">⚙︎</button></header>
+  <div class="muted" id="syncline">${syncLabel()}</div>
   ${list.length ? '' : '<div class="empty">Nenhuma viagem ainda.<br>Toque em “Nova viagem”.</div>'}
   ${list.map(t => { const rs = tripReceipts(t.id), tt = totals(rs); return `
     <div class="card click" data-act="open" data-id="${t.id}">
@@ -159,15 +246,15 @@ function tripSheet(t) {
     if (a === 'close') return closeSheet();
     if (a === 'delTrip') {
       if (!confirm('Excluir esta viagem e todas as notas dela?')) return;
-      for (const r of tripReceipts(t.id)) await dbDel('receipts', r.id);
-      await dbDel('trips', t.id); await load(); view = { name: 'trips' }; closeSheet(); return render();
+      for (const r of tripReceipts(t.id)) await remove('receipts', r.id);
+      await remove('trips', t.id); await load(); view = { name: 'trips' }; closeSheet(); return render();
     }
     if (a === 'saveTrip') {
       const o = { ...t, id: t.id || uid(), name: $('#t_name').value.trim(), dest: $('#t_dest').value.trim(), start: $('#t_start').value, end: $('#t_end').value, purpose: $('#t_purpose').value.trim(), advance: num($('#t_adv').value), travelers: $('#t_trav').value.split(',').map(x => x.trim()).filter(Boolean) };
       if (!o.name) o.name = o.dest || 'Viagem';
       if (!o.dest) o.dest = o.name;
       if (!o.start || !o.end || o.end < o.start) return alert('Confira as datas de ida e volta.');
-      await dbPut('trips', o); await load(); closeSheet(); render();
+      await save('trips', o); await load(); closeSheet(); render();
     }
   };
 }
@@ -290,7 +377,7 @@ async function receiptSheet(tripId, rid, file) {
   const S = getS(), trip = trips.find(t => t.id === tripId), trav = trip.travelers || [];
   let r = rid ? { ...(await dbGet('receipts', rid)) } : { id: uid(), tripId, type: 'refeicao', date: (todayIso() >= trip.start && todayIso() <= trip.end) ? todayIso() : trip.start, time: '', meal: '', people: trav.length || 1, who: trav.slice(), extra: 0, names: '', place: '', cnpj: '', total: '', notes: '', fuel: 'Gasolina comum', liters: '', priceL: '', km: '', plate: S.plate, desc: '', sub: 'Pedágio', photo: null, panel: null };
   let ocrCanvas = null, descTouched = !!r.desc;
-  if (file) { const s = await shrink(file); r.photo = s.blob; ocrCanvas = s.canvas; }
+  if (file) { const s = await shrink(file); r.photo = s.blob; r.photoNew = true; ocrCanvas = s.canvas; }
   const isNew = !rid, imgSrc = b => b ? `src="${objUrl(b)}"` : 'hidden';
   openSheet(`<h2>${isNew ? 'Nova nota' : 'Editar nota'}</h2>
     <div class="tiles">
@@ -394,7 +481,7 @@ async function receiptSheet(tripId, rid, file) {
   };
   const setPhoto = async (kind, f) => {
     if (!f) return; const s = await shrink(f);
-    if (kind === 'nota') { r.photo = s.blob; ocrCanvas = s.canvas; } else r.panel = s.blob;
+    if (kind === 'nota') { r.photo = s.blob; r.photoNew = true; ocrCanvas = s.canvas; } else { r.panel = s.blob; r.panelNew = true; }
     const im = $v('img_' + (kind === 'nota' ? 'nota' : 'painel')); im.src = objUrl(s.blob); im.hidden = false;
     kind === 'nota' ? readNota() : readPainel();
   };
@@ -418,7 +505,7 @@ async function receiptSheet(tripId, rid, file) {
     if (a === 'pickNota') return setPhoto('nota', await pickFile());
     if (a === 'pickPainel') return setPhoto('painel', await pickFile());
     if (a === 'reocr') return readNota();
-    if (a === 'del') { if (!confirm('Excluir esta nota?')) return; await dbDel('receipts', r.id); await load(); closeSheet(); return render(); }
+    if (a === 'del') { if (!confirm('Excluir esta nota?')) return; await remove('receipts', r.id); await load(); closeSheet(); return render(); }
     if (a === 'save') {
       const total = num($v('r_total').value);
       if (!total) return alert('Informe o valor total da nota.');
@@ -431,7 +518,7 @@ async function receiptSheet(tripId, rid, file) {
         if (r.plate && !S.plate) setS({ ...S, plate: r.plate });
       }
       if (r.type === 'outros') r.sub = $v('r_sub').value;
-      await dbPut('receipts', r); await load(); closeSheet(); render();
+      await save('receipts', r); await load(); closeSheet(); render();
     }
   };
   if (file) readNota(); else if (r.panel && false) readPainel();
@@ -493,7 +580,7 @@ function reportSheet(t) {
       const q = `subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(body)}${S.cc ? '&cc=' + encodeURIComponent(S.cc) : ''}`;
       location.href = `mailto:${encodeURIComponent(S.bossEmail || '')}?${q}`;
     }
-    if (a === 'sent') { t.sentAt = todayIso(); await dbPut('trips', t); await load(); st('Marcado como enviado.'); render(); }
+    if (a === 'sent') { t.sentAt = todayIso(); await save('trips', t); await load(); st('Marcado como enviado.'); render(); }
   };
 }
 
@@ -621,13 +708,13 @@ function settingsSheet() {
     <label>Cópia (Cc, opcional)</label><input id="s_cc" type="email" value="${esc(S.cc)}">
     <label>Limite de refeição por pessoa (R$)</label><input id="s_lim" inputmode="decimal" value="${String(S.mealLimit).replace('.', ',')}">
     <label>Placa padrão do veículo</label><input id="s_plate" value="${esc(S.plate)}">
-    <h3 class="sec">Leitura por IA (nota e painel)</h3>
-    ${session ? `<div class="muted">Conectado: ${esc(session.user.email)}. A IA lê a nota e o KM do painel (grátis, mesma conta do Contas e do Média Flex).</div><div class="acts"><button class="btn" data-sa="logout">Sair da conta</button></div>` : sb ? `<div class="muted">Entre com a mesma conta do Contas / Média Flex para ler nota e painel com IA. Sem entrar, o app lê a nota no próprio aparelho e você digita o KM.</div>
+    <h3 class="sec">Conta, sincronização e leitura por IA</h3>
+    ${session ? `<div class="muted">Conectado: ${esc(session.user.email)}. Viagens, notas e fotos ficam salvas na sua conta e sincronizam entre os aparelhos; a IA lê a nota e o KM do painel.</div><div class="muted" id="syncline2" style="margin-top:6px">${syncLabel()}</div><div class="acts"><button class="btn" data-sa="syncnow">Sincronizar agora</button><button class="btn" data-sa="logout">Sair da conta</button></div>` : sb ? `<div class="muted">Entre com a mesma conta do Contas / Média Flex para salvar tudo na sua conta (sincroniza entre aparelhos) e ler nota e painel com IA. Sem entrar, os dados ficam só neste aparelho.</div>
       <div class="acts"><button class="btn" data-sa="google">Entrar com Google</button></div>
       <label>E-mail</label><input id="l_mail" type="email" autocomplete="username"><label>Senha</label><input id="l_pass" type="password" autocomplete="current-password">
       <div class="acts"><button class="btn" data-sa="login">Entrar com e-mail e senha</button></div><div class="status" id="l_err" style="display:none"></div>` : '<div class="muted">Login indisponível agora (sem conexão).</div>'}
     <h3 class="sec">Backup</h3>
-    <div class="muted">Os dados ficam só neste aparelho. Faça um backup de vez em quando (limpar os dados do navegador apaga tudo).</div>
+    <div class="muted">Com login, tudo fica salvo na sua conta. Sem login, os dados ficam só neste aparelho. O backup é uma cópia extra em arquivo.</div>
     <div class="acts"><button class="btn" data-sa="export">Exportar backup</button><button class="btn" data-sa="import">Importar backup</button></div>
     <div class="acts"><button class="btn" data-sa="close">Cancelar</button><button class="btn primary" data-sa="save">Salvar</button></div>`);
   sheet.onclick = async e => {
@@ -635,6 +722,7 @@ function settingsSheet() {
     if (a === 'close') return closeSheet();
     if (a === 'google') { const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + location.pathname, queryParams: { prompt: 'select_account' } } }); if (error) { const e2 = $('#l_err'); e2.style.display = 'block'; e2.textContent = 'Não deu para entrar: ' + error.message; } return; }
     if (a === 'login') { const { data, error } = await sb.auth.signInWithPassword({ email: $('#l_mail').value.trim(), password: $('#l_pass').value }); if (error) { const e2 = $('#l_err'); e2.style.display = 'block'; e2.textContent = 'E-mail ou senha incorretos.'; return; } session = data.session; return settingsSheet(); }
+    if (a === 'syncnow') { await syncAll(); return settingsSheet(); }
     if (a === 'logout') { await sb.auth.signOut(); session = null; return settingsSheet(); }
     if (a === 'save') { setS({ name: $('#s_name').value.trim() || defaults.name, dept: $('#s_dept').value.trim(), matricula: $('#s_mat').value.trim(), costCenter: $('#s_cc_custo').value.trim(), bossName: $('#s_boss').value.trim(), bossEmail: $('#s_email').value.trim(), cc: $('#s_cc').value.trim(), plate: $('#s_plate').value.trim().toUpperCase(), mealLimit: num($('#s_lim').value) || 70 }); closeSheet(); }
     if (a === 'export') {
@@ -645,10 +733,10 @@ function settingsSheet() {
       const f = await pickFile(); if (!f) return;
       try {
         const d = JSON.parse(await f.text()); if (!d.trips || !d.receipts) throw new Error('arquivo inválido');
-        if (!confirm('Importar vai SUBSTITUIR os dados atuais deste aparelho. Continuar?')) return;
-        await dbClear('trips'); await dbClear('receipts');
-        for (const t of d.trips) await dbPut('trips', t);
-        for (const r of d.receipts) await dbPut('receipts', { ...r, photo: r.photo ? await (await fetch(r.photo)).blob() : null, panel: r.panel ? await (await fetch(r.panel)).blob() : null });
+        if (!confirm('Importar vai adicionar/atualizar as viagens e notas do arquivo neste aparelho. Continuar?')) return;
+        for (const t of d.trips) await dbPut('trips', stamp({ ...t }));
+        for (const r of d.receipts) await dbPut('receipts', stamp({ ...r, photoNew: !!r.photo, panelNew: !!r.panel, photo: r.photo ? await (await fetch(r.photo)).blob() : null, panel: r.panel ? await (await fetch(r.panel)).blob() : null }));
+        syncSoon();
         if (d.settings) setS(d.settings);
         await load(); closeSheet(); render();
       } catch (err) { alert('Não consegui importar: ' + err.message); }
